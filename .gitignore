@@ -1,0 +1,12 @@
+*.pth
+*.pt
+*.zip
+*.png
+*.jpg
+data/
+datasets/
+runs/
+__pycache__/
+.venv/
+.env
+segbone.py
