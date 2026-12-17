@@ -1,149 +1,199 @@
-"""Source-only model selection for DoFE four-domain ROI segmentation."""
+"""FundusDG training entry point. Validation uses only source-domain data."""
+
 import argparse
+import json
 import random
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
 import torch
-from torch import nn
-import torch.nn.functional as F
-from torch.utils.data import Dataset, DataLoader
-from segbone import mit_b2
+from torch.utils.data import DataLoader
+
+from evaluate import evaluate
+from fundus_data import ROI, source_split
+from model import Baseline, dice, initialize, loss
 
 
-def pairs(root, domain, split):
-    base = root / f'Domain{domain}' / split / 'ROIs'
-    imgs = sorted((base / 'image').glob('*.png'))
-    masks = {x.name: x for x in (base / 'mask').glob('*.png')}
-    if not imgs or {x.name for x in imgs} != masks.keys():
-        raise ValueError(f'Empty or unmatched images and masks: {base}')
-    return [(p, masks[p.name]) for p in imgs]
+def save(obj, path):
+    tmp = path.with_suffix(".tmp")
+    torch.save(obj, tmp)
+    tmp.replace(path)
 
 
-def source_split(root, target, seed):
-    rng = random.Random(seed)
-    train, val = [], []
-    for domain in range(1, 5):
-        if domain == target:
-            continue
-        rows = pairs(root, domain, 'train')
-        rng.shuffle(rows)
-        k = max(1, round(len(rows) * .1))
-        if k >= len(rows):
-            raise ValueError('Insufficient source samples')
-        val.extend(rows[:k])
-        train.extend(rows[k:])
-    return train, val
-
-
-class ROI(Dataset):
-    def __init__(self, rows, size, augment=False):
-        self.rows, self.size, self.augment = rows, (size, size), augment
-
-    def __len__(self):
-        return len(self.rows)
-
-    def __getitem__(self, i):
-        image, mask = self.rows[i]
-        with Image.open(image) as im, Image.open(mask) as lab:
-            if im.size != lab.size:
-                raise ValueError(f'Size mismatch: {image}')
-            x = im.convert('RGB').resize(self.size, Image.Resampling.BILINEAR)
-            y = lab.convert('L').resize(self.size, Image.Resampling.NEAREST)
-        x = torch.from_numpy(np.array(x)).permute(2, 0, 1).float() / 127.5 - 1
-        y = torch.from_numpy(np.array(y))
-        # OC first, then OD including the cup. DoFE grayscale encoding.
-        if y.max() <= 2:
-            raise ValueError(f'Unexpected class-index mask: {mask}')
-        y = torch.stack([y <= 50, y <= 200]).float()
-        if self.augment and random.random() < .5:
-            x, y = x.flip(-1), y.flip(-1)
-        return x, y
-
-
-class Baseline(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.encoder = mit_b2(pretrained=False)
-        self.proj = nn.ModuleList(nn.Conv2d(c, 64, 1) for c in (64, 128, 320, 512))
-        self.head = nn.Sequential(nn.Conv2d(256, 128, 1), nn.BatchNorm2d(128),
-                                  nn.ReLU(), nn.Conv2d(128, 2, 1))
-
-    def forward(self, x):
-        features = self.encoder(x)
-        z = [F.interpolate(p(f), features[0].shape[-2:], mode='bilinear',
-                           align_corners=False) for p, f in zip(self.proj, features)]
-        return F.interpolate(self.head(torch.cat(z, 1)), x.shape[-2:],
-                             mode='bilinear', align_corners=False)
-
-
-def dice(p, y):
-    dims = (-1, -2)
-    return (2 * (p * y).sum(dims) + 1e-6) / ((p + y).sum(dims) + 1e-6)
-
-
-def loss(z, y):
-    return F.binary_cross_entropy_with_logits(z, y) + 1 - dice(z.sigmoid(), y).mean()
-
-
-@torch.no_grad()
-def evaluate(model, loader, device):
+@torch.inference_mode()
+def validate(model, loader, device):
     model.eval()
-    scores = [dice((model(x.to(device)) >= 0).float(), y.to(device)) for x, y in loader]
-    return torch.cat(scores).mean(0).cpu()
+    scores = []
+    for x, y in loader:
+        pred = model(x.to(device))
+        if not torch.isfinite(pred).all():
+            raise FloatingPointError("Invalid logits")
+        scores.append(dice((pred >= 0).float(), y.to(device)))
+    return torch.cat(scores).mean(0).tolist()
+
+
+def fit(a, device):
+    random.seed(a.seed)
+    torch.manual_seed(a.seed)
+    train, val = source_split(a.root, a.target, a.seed)
+    print(device, "train", len(train), "source val", len(val), flush=True)
+    directory = a.out / f"d{a.target}-seed{a.seed}"
+    amp = a.amp and device == "cuda"
+    config = {
+        "target": a.target,
+        "seed": a.seed,
+        "size": a.size,
+        "batch": a.batch,
+        "lr": a.lr,
+        "workers": a.workers,
+        "amp": amp,
+        "weights": a.weights,
+    }
+    manifest = {
+        k: [str(im.relative_to(a.root)) for im, _ in rows]
+        for k, rows in [("train", train), ("validation", val)]
+    }
+    net = Baseline()
+    if not a.resume:
+        initialize(net, a.weights)
+    net.to(device)
+    optim = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
+    scaler = torch.amp.GradScaler("cuda", enabled=amp)
+    history = []
+    if a.resume:
+        ck = torch.load(directory / "last.pt", map_location="cpu", weights_only=True)
+        if ck["config"] != config or ck["manifest"] != manifest:
+            raise ValueError("Resume requires unchanged settings and source file lists")
+        net.load_state_dict(ck["model"])
+        optim.load_state_dict(ck["optim"])
+        scaler.load_state_dict(ck["scaler"])
+        history = ck["history"]
+        del ck
+        if not (directory / "best.pt").exists():
+            raise FileNotFoundError("Missing best.pt")
+        if len(history) > a.epochs:
+            raise ValueError("epochs is the total count")
+    else:
+        directory.mkdir(parents=True, exist_ok=False)
+        (directory / "run.json").write_text(
+            json.dumps({"config": config, "manifest": manifest}, indent=2)
+        )
+    options = {
+        "batch_size": a.batch,
+        "num_workers": a.workers,
+        "pin_memory": device == "cuda",
+    }
+    loader = DataLoader(ROI(train, a.size, True), shuffle=True, **options)
+    valid = DataLoader(ROI(val, a.size), **options)
+    writer = None
+    if a.tensorboard:
+        from torch.utils.tensorboard import SummaryWriter
+
+        writer = SummaryWriter(str(directory / "events"), purge_step=len(history) + 1)
+    best = max((r["mean_dice"] for r in history), default=-1.0)
+    try:
+        for epoch in range(len(history) + 1, a.epochs + 1):
+            # Epoch-local RNG streams allow restarting at epoch boundaries.
+            random.seed(a.seed + epoch)
+            torch.manual_seed(a.seed + epoch)
+            net.train()
+            total = 0.0
+            for x, y in loader:
+                optim.zero_grad(set_to_none=True)
+                with torch.autocast(device_type=device, enabled=amp):
+                    logits = net(x.to(device, non_blocking=True))
+                objective = loss(logits.float(), y.to(device, non_blocking=True))
+                if not objective.isfinite():
+                    raise FloatingPointError("Nonfinite loss")
+                scaler.scale(objective).backward()
+                scaler.step(optim)
+                scaler.update()
+                total += objective.item() * x.size(0)
+            oc, od = validate(net, valid, device)
+            row = {
+                "epoch": epoch,
+                "loss": total / len(train),
+                "oc_dice": oc,
+                "od_dice": od,
+                "mean_dice": (oc + od) / 2,
+            }
+            print(row, flush=True)
+            history.append(row)
+            state = {
+                "model": net.state_dict(),
+                "epoch": epoch,
+                "target": a.target,
+                "size": a.size,
+                "seed": a.seed,
+            }
+            if row["mean_dice"] > best:
+                best = row["mean_dice"]
+                save(state, directory / "best.pt")
+            save(
+                dict(
+                    **state,
+                    optim=optim.state_dict(),
+                    scaler=scaler.state_dict(),
+                    history=history,
+                    manifest=manifest,
+                    config=config,
+                ),
+                directory / "last.pt",
+            )
+            (directory / "history.json").write_text(json.dumps(history, indent=2))
+            if writer:
+                for key, v in row.items():
+                    if key != "epoch":
+                        writer.add_scalar(key, v, epoch)
+    finally:
+        if writer:
+            writer.close()
+    return directory / "best.pt"
+
+
+def arguments():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("root", type=Path)
+    p.add_argument("--target", type=int, choices=range(1, 5), default=4)
+    p.add_argument("--seed", type=int, default=1337)
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument(
+        "--epochs", type=int, default=1, help="Total including completed epochs"
+    )
+    p.add_argument("--batch", type=int, default=4)
+    p.add_argument("--workers", type=int, default=0)
+    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--visuals", type=int, default=8)
+    p.add_argument(
+        "--weights",
+        default="random",
+        help="random, imagenet or encoder state dict path",
+    )
+    p.add_argument("--out", type=Path, default=Path("runs"))
+    p.add_argument("--amp", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--tensorboard", action="store_true")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--test", type=Path)
+    a = p.parse_args()
+    if a.test and a.resume:
+        p.error("Choose test or resume")
+    if (
+        min(a.batch, a.epochs) < 1
+        or a.size < 32
+        or min(a.visuals, a.workers) < 0
+        or not a.lr > 0
+    ):
+        p.error("Invalid dimensions, counts or learning rate")
+    return a
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('root', type=Path)
-    parser.add_argument('--target', type=int, choices=range(1, 5), default=4)
-    parser.add_argument('--seed', type=int, default=1337)
-    parser.add_argument('--size', type=int, default=256)
-    parser.add_argument('--epochs', type=int, default=1)
-    parser.add_argument('--batch', type=int, default=4)
-    parser.add_argument('--weights', type=Path, help='strict MiT-B2 encoder state dict')
-    parser.add_argument('--test', type=Path, help='evaluate a selected checkpoint only')
-    parser.add_argument('--out', type=Path, default=Path('runs'))
-    a = parser.parse_args()
-    random.seed(a.seed)
-    torch.manual_seed(a.seed)
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model = Baseline().to(device)
+    a = arguments()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
     if a.test:
-        ck = torch.load(a.test, map_location='cpu', weights_only=True)
-        if ck['target'] != a.target:
-            raise ValueError('Target does not match checkpoint')
-        model.load_state_dict(ck['model'])
-        test = ROI(pairs(a.root, a.target, 'test'), ck['size'])
-        print('Test Dice [OC, OD]', evaluate(model, DataLoader(test, a.batch), device))
-        return
-    if a.weights:
-        model.encoder.load_state_dict(torch.load(a.weights, map_location='cpu', weights_only=True))
-    train, val = source_split(a.root, a.target, a.seed)
-    print(device, 'train', len(train), 'source val', len(val))
-    loader = DataLoader(ROI(train, a.size, True), a.batch, shuffle=True)
-    valid = DataLoader(ROI(val, a.size), a.batch)
-    optim = torch.optim.AdamW(model.parameters(), lr=1e-4)
-    path = a.out / f'd{a.target}-seed{a.seed}'
-    path.mkdir(parents=True, exist_ok=False)
-    best = -1
-    for epoch in range(a.epochs):
-        model.train()
-        for x, y in loader:
-            optim.zero_grad(set_to_none=True)
-            objective = loss(model(x.to(device)), y.to(device))
-            if not objective.isfinite():
-                raise FloatingPointError('Nonfinite loss')
-            objective.backward()
-            optim.step()
-        scores = evaluate(model, valid, device)
-        print(epoch + 1, 'Source val Dice [OC, OD]', scores)
-        if scores.mean().item() > best:
-            best = scores.mean().item()
-            torch.save(dict(model=model.state_dict(), epoch=epoch + 1, size=a.size,
-                            seed=a.seed, target=a.target), path / 'best.pt')
+        evaluate(a, a.test, device)
+    else:
+        fit(a, device)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
