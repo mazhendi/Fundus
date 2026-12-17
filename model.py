@@ -1,0 +1,67 @@
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from segbone import mit_b2
+
+
+class Baseline(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = mit_b2(pretrained=False)
+        self.proj = nn.ModuleList(nn.Conv2d(c, 64, 1) for c in (64, 128, 320, 512))
+        self.head = nn.Sequential(
+            nn.Conv2d(256, 128, 1), nn.BatchNorm2d(128), nn.ReLU(), nn.Conv2d(128, 2, 1)
+        )
+
+    def forward(self, x):
+        features = self.encoder(x)
+        z = [
+            F.interpolate(
+                p(f), features[0].shape[-2:], mode="bilinear", align_corners=False
+            )
+            for p, f in zip(self.proj, features)
+        ]
+        return F.interpolate(
+            self.head(torch.cat(z, 1)),
+            x.shape[-2:],
+            mode="bilinear",
+            align_corners=False,
+        )
+
+
+def dice(p, y):
+    dims = (-1, -2)
+    return (2 * (p * y).sum(dims) + 1e-6) / ((p + y).sum(dims) + 1e-6)
+
+
+def loss(z, y):
+    return F.binary_cross_entropy_with_logits(z, y) + 1 - dice(z.sigmoid(), y).mean()
+
+
+def initialize(model, weights):
+    """Load the full backbone. Never silently fall back to random weights."""
+    if weights == "random":
+        return
+    if weights == "imagenet":
+        from hashlib import sha256
+        from pathlib import Path
+
+        url = "https://github.com/bubbliiiing/segformer-pytorch/releases/download/v1.0/segformer_b2_backbone_weights.pth"
+        digest = "ced22617efb7bae3c34ad0a80f20a9b8afb4d27368cb0835a23456baa9d0e092"
+        path = (
+            Path(torch.hub.get_dir())
+            / "checkpoints"
+            / ("mit-b2-" + digest[:8] + ".pth")
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            torch.hub.download_url_to_file(url, str(path), hash_prefix=digest)
+        if sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Invalid cached backbone: {path}")
+    else:
+        path = weights
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    for name in ("head.bias", "head.weight"):
+        state.pop(name, None)
+    model.encoder.load_state_dict(state, strict=True)
