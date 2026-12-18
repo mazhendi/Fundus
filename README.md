@@ -6,7 +6,33 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
-### 快速消融
+### 准备六库数据
+
+已有 A0 的 WSL 环境和 `datasets/Fundus` 时，在仓库根目录运行以下命令。新环境先按下文准备 DoFE。需要系统命令 curl，建议在 WSL 的 Linux 文件系统中预留 10 GB，若文件系统不支持稀疏文件则预留 25 GB。
+
+```bash
+python prepare_six.py
+python plan_b.py datasets/Six --mode zero --dry-run
+```
+
+第一条命令下载约 4.56 GB 的选定数据，校验每段 SHA-256，按源文件名配对并检查标签，生成 `datasets/Six`。下载中断后重复执行即可，转换阶段中断会重新转换。成品已存在时只复验，不覆盖。第二条命令仅检查五库训练、Drishti-GS 留出方案，默认按图像划分为训练 3516、验证 621、测试 101。六库运行目录单独位于 `runs/plan_b/six/`。
+
+| 数据集 | 收集张数 | 通过检查 | 来源与标注 |
+| --- | ---: | ---: | --- |
+| RIM-ONE-r3 | 159 | 159 | DoFE Domain2 |
+| Drishti-GS | 101 | 101 | DoFE Domain1 |
+| REFUGE | 1200 | 1200 | [镜像](https://www.kaggle.com/datasets/prodeepkumar/refuge-dataset)的 train、val、test 各 400 张及 Disc_Cup_Masks，独立于旧版 800 张 |
+| ORIGA | 650 | 650 | [镜像](https://www.kaggle.com/datasets/arnavjain1/glaucoma-datasets)的 Images 和同尺寸 Masks，原 MAT 与去边图像宽度可能不同 |
+| G1020 | 1020 | 790 | 同一镜像，核对 JSON 和像素标签，排除 229 张仅盘、1 张仅杯 |
+| Chákṣu | 1345 | 1338 | [原作者 Figshare v2](https://doi.org/10.6084/m9.figshare.20123135.v2)，Train 1009 和 Test 336，采用 STAPLE 杯盘融合标注 |
+| 总计 | 4475 | 4238 | 双目标分割 |
+
+- 根据各数据集的授权条件使用数据并引用原作者。Chákṣu 采用 CC BY 4.0，引用[数据论文](https://doi.org/10.1038/s41597-023-01943-4)。镜像可访问性和版本可能变化。所有图像、掩膜、缓存和逐图清单只留本地。缓存 `datasets/cache-six/*.partial` 只含选中区段，不要作为完整 ZIP 解压。可传入 `--dofe`、`--dest`、`--cache` 自定义目录。
+- `audit.csv` 记录源划分、排除原因、原文件哈希、裁框、杯越界像素数及 ROI 哈希。`six.json` 给出实际数量。Chákṣu 对红通道取 >128，杯越界超过杯面积 5% 时剔除，其余取杯盘交集。此次 31 张有少量杯越界。Chákṣu 中发现 7 对文件哈希相同的图像，每对按归档顺序只保留第一张，另 7 张在清单标为 duplicate。 检查原图文件和 ROI 的精确重复，不能排除近重复或同患者多张图。
+- **仅用于已定位 ROI 分割**。DoFE 两库沿用现有 800 像素 ROI。其余四库使用真实视盘外接框中心及长边的 1.5 倍向上取整到 32 的倍数，裁成正方形并缩放至 512 像素，掩膜采用最近邻插值。包含测试样本在内都依赖标注定位，不能据此报告全自动定位性能。这个版本与 WHiMD-Net 的自动定位加回退、样本筛选不同。缺少视杯标签的 G1020 图保留在缓存中，不当作负样本。
+- 六库模式按图像重新划分，可能将原官方测试图用于训练，结果只能作为内部重划实验。保留官方测试集的正式评测应另建划分。单库示例为 `python plan_b.py datasets/Six --dataset g1020 --dry-run`。检查原四域仍用 `python check_data.py datasets/Fundus`。
+
+### 快速消融（原 DoFE 目录）
 
 ```bash
 python plan_b.py datasets/Fundus
@@ -33,7 +59,7 @@ python plan_b.py datasets/Fundus --mode zero --test
 
 默认每个源库单独保留约 15% 验证，其余混合训练。RIM-ONE 和 REFUGE 共 815 张训练、144 张验证。Drishti-GS 全部 101 张只用于测试，不参与参数更新、归一化统计或选模。训练前只登记目标文件清单并检查划分。可用 `--dataset` 切换留出库，`--sources` 显式指定源库。此前已看过旧实验结果，正式外部验证宜另留未经调参的新数据。
 
-可选的 origa、g1020、chaksu 需自行按授权准备，每库置于 `datasets/Fundus/<库名>/ROIs/{image,mask}`，同名 PNG、尺寸一致，掩膜统一为杯 0、盘沿 128、背景 255。请先核验标签方向、重复样本及患者信息。准备好后可指定 `--mode zero --dataset drishti --sources rim refuge origa g1020 chaksu`。代码不下载额外数据，不做全图定位或真实标注回退，默认实验和论文的训练库、预训练权重及增强有差异。
+六库实验请使用上面的 `datasets/Six` 路径。两种目录的图像来源、标注定位方式和样本筛选不同，请在报告中分别列出。
 
 ### 训练与评估设置
 

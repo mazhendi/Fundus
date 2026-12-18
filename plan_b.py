@@ -25,7 +25,7 @@ def arguments(argv=None):
         "--sources",
         choices=DATASETS,
         nargs="+",
-        help="zero-shot only, default: other DoFE datasets",
+        help="zero-shot only, default: all other datasets in Six or DoFE",
     )
     p.add_argument("--patients", type=Path, help="CSV with image,patient_id columns")
     p.add_argument("--out", type=Path, default=Path("runs/plan_b"))

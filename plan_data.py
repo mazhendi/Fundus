@@ -1,6 +1,7 @@
 """KBS-style independent cohorts on pre-cropped Fundus ROIs."""
 
 import csv
+import json
 import math
 import random
 from collections import defaultdict
@@ -66,10 +67,15 @@ def partition(rows, key, seed, holdout):
 
 
 def build_plan(a):
+    six_path = a.root / "six.json"
+    six = (
+        json.loads(six_path.read_text(encoding="utf-8")) if six_path.exists() else None
+    )
+    default_sources = DATASETS if six else DOFE
     zero = a.mode == "zero"
     target = a.target
     sources = (
-        sorted(a.sources or [name for name in DOFE if name != target])
+        sorted(a.sources or [name for name in default_sources if name != target])
         if zero
         else [target]
     )
@@ -90,12 +96,14 @@ def build_plan(a):
         return mapping[name]
 
     def cohort(name):
-        if name not in DOFE:
+        if six or name not in DOFE:
             base = a.root / name / "ROIs"
             images = sorted((base / "image").glob("*.png"))
             masks = {p.name: p for p in (base / "mask").glob("*.png")}
             if not images or {p.name for p in images} != masks.keys():
                 raise ValueError(f"Empty or unmatched external ROI set: {base}")
+            if six and len(images) != six["usable"][name]:
+                raise ValueError(f"Incomplete cohort: {base}")
             return [(p, masks[p.name]) for p in images]
         return [
             row
@@ -137,7 +145,12 @@ def build_plan(a):
         "clip_norm": 1.0,
         "patience": a.patience,
     }
-    directory = a.out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
+    out = a.out
+    if six:
+        settings["protocol"] = "B1-six"
+        settings["crop"] = six["crop"]
+        out = out / "six"
+    directory = out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
     return Plan(train, val, test, settings, directory)
 
 
