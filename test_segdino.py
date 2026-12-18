@@ -64,6 +64,70 @@ class SegDinoTests(unittest.TestCase):
                 check_reference(a, plan, root)
 
     @unittest.skipUnless(VENDOR.exists(), "run python setup_segdino.py first")
+    def test_reject_unverified_hf_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.safetensors"
+            path.write_bytes(b"wrong revision or incomplete download")
+            with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+                initialize(build_model("segdino_s"), str(path))
+
+    @unittest.skipUnless(VENDOR.exists(), "run python setup_segdino.py first")
+    @torch.no_grad()
+    def test_hf_feature_parity(self):
+        """Optional offline cross-check against the export-era Transformers implementation."""
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            if version("transformers") != "4.56.0":
+                self.skipTest("optional reference uses transformers==4.56.0")
+        except PackageNotFoundError:
+            self.skipTest("optional reference uses transformers==4.56.0")
+        import hashlib
+
+        from safetensors.torch import save
+        from transformers import DINOv3ViTConfig, DINOv3ViTModel
+
+        torch.manual_seed(955)
+        config = DINOv3ViTConfig(
+            patch_size=16,
+            hidden_size=384,
+            intermediate_size=1536,
+            num_hidden_layers=12,
+            num_attention_heads=6,
+            proj_bias=True,
+            num_register_tokens=4,
+            use_gated_mlp=False,
+            hidden_act="gelu",
+        )
+        reference = DINOv3ViTModel(config).eval()
+        for key, param in reference.named_parameters():
+            if "layer_scale" in key:
+                param.fill_(0.2)
+            elif "bias" in key:
+                param.normal_(0, 0.01)
+        data = save(reference.state_dict(), metadata={"format": "pt"})
+        self.assertEqual(len(data), 86406384)
+        m = build_model("segdino_s").eval()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.safetensors"
+            path.write_bytes(data)
+            # Only this test accepts the digest of this synthetic fixture.
+            with patch("segdino.HF_SHA256", hashlib.sha256(data).hexdigest()):
+                initialize(m, str(path))
+        x = torch.randn(1, 3, 256, 256)
+        outputs = reference(x, output_hidden_states=True)
+        indices = [2, 5, 8, 11]
+        features = m.net.backbone.get_intermediate_layers(x, n=indices)
+        self.assertEqual(len(features), 4)
+        for i, actual in zip(indices, features):
+            expected = (
+                outputs.last_hidden_state
+                if i == 11
+                else reference.norm(outputs.hidden_states[i + 1])
+            )
+            torch.testing.assert_close(actual, expected[:, 5:], atol=2e-5, rtol=2e-5)
+
+    @unittest.skipUnless(VENDOR.exists(), "run python setup_segdino.py first")
     def test_forward_partial_labels_and_initialization(self):
         torch.manual_seed(292)
         m = build_model("segdino_s")

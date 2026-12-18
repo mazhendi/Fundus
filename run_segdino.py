@@ -9,7 +9,7 @@ import torch
 
 from plan_b import arguments
 from plan_data import build_plan
-from setup_segdino import check_sources
+from setup_segdino import WEIGHTS, check_sources
 
 
 def check_reference(a, plan, reference):
@@ -40,16 +40,42 @@ def best(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="verify manifests only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="verify manifests only")
+    mode.add_argument(
+        "--check-weights",
+        action="store_true",
+        help="verify encoder and run one synthetic forward only",
+    )
+    parser.add_argument(
+        "--weights",
+        default=WEIGHTS,
+        help="official Meta .pth or Facebook HF .safetensors",
+    )
     parser.add_argument("--root", default="datasets/Six4475")
     parser.add_argument("--out", default="runs/plan_b")
     args = parser.parse_args()
+    if args.weights in ("random", "imagenet"):
+        parser.error("Official DINOv3 ViT-S/16 weights required")
+    if args.check_weights:
+        from segdino import SegDinoS
+
+        model = SegDinoS().eval()
+        model.load_pretrained(args.weights)
+        with torch.inference_mode():
+            outputs = model(torch.zeros(1, 3, 256, 256))
+        if outputs.shape != (1, 2, 256, 256) or not torch.isfinite(outputs).all():
+            raise RuntimeError("Invalid SegDINO-S forward")
+        print("Weight check passed, OC/OD logits:", tuple(outputs.shape))
+        return
     jobs = []
     for ds in ("g1020", "origa", "refuge"):
         opts = [
             args.root,
             "--out",
             args.out,
+            "--weights",
+            args.weights,
             "--model",
             "segdino_s",
             "--dataset",
