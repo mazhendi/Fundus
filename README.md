@@ -69,3 +69,26 @@ python train_all_domains.py datasets/Fundus --weights imagenet --epochs 100 --si
 ## 代码结构
 
 数据入口为 prepare_data.py 和 check_data.py，划分与增强在 fundus_data.py。模型、初始化与损失在 model.py。train.py 负责训练与断点，train_all_domains.py 负责四域调度。评估入口为 evaluate.py，指标和轮廓绘制在 metrics.py。
+
+## V1.1 分辨率与采样对照
+
+沿用 A0 的 MiT-B2、ImageNet 初始化、四折划分、batch 4、学习率 1e-4、种子 1337 和每折 100 轮。A0 已在 results/lodo 归档，无需重训。
+
+| 实验 | 输入边长 | 源域采样 | 验证和测试边长 |
+| --- | ---: | --- | ---: |
+| A0 | 256 | 随机 | 256 |
+| A1 | 384 | 随机 | 256 |
+| A2 | 512 | 随机 | 256 |
+| A3 | 256 | 域均衡 | 256 |
+
+在已有训练环境中运行三组实验，共 12 次训练。
+
+```bash
+python run_ablation.py datasets/Fundus
+```
+
+只跑一组可追加 `--experiments A1`。中断后追加 `--resume`，保持参数和路径一致。各组独立写入 `runs/v11/A1` 等目录，每组汇总见 `summary-1337.json`。单独使用 train.py 或 train_all_domains.py 时可指定 `--size 384 --eval-size 256` 或 `--size 256 --sampler balanced`，默认仍按输入尺寸评估、随机采样。
+
+- 损失在输入分辨率计算。验证和测试时，从原始标注直接最近邻缩放至评估网格，模型 logits 双线性缩放后阈值化。旧断点沿用输入尺寸。
+- A3 每轮抽样总数与 A0 一致，三个源域轮流出样，完整批次为 2/1/1。各域独立打乱，用尽再洗牌，小域可能重复，大域可能一轮未遍历完。逐轮轮换起始域。
+- 每折 best-test/images.csv 增加标注与预测的杯盘高度，vcdr_bias 为预测值减标注值。scale_groups.json 按域内标注视杯高度升序、同高按文件名排序，首尾各取 floor(n/4) 张，其余归中组。少于 4 张时输出空对象。各组仅用于事后分析，选模仍只看源域验证集。

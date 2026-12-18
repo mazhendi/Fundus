@@ -12,6 +12,10 @@ def main():
     args = arguments()
     if args.test:
         raise ValueError("Use train.py --test for a single checkpoint")
+    run(args)
+
+
+def run(args):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     restart = args.resume
     checkpoints = {}

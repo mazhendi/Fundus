@@ -8,8 +8,8 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
-from evaluate import evaluate
-from fundus_data import ROI, source_split
+from evaluate import evaluate, on_grid
+from fundus_data import ROI, BalancedDomains, source_split
 from model import Baseline, dice, initialize, loss
 
 
@@ -24,7 +24,7 @@ def validate(model, loader, device):
     model.eval()
     scores = []
     for x, y in loader:
-        pred = model(x.to(device))
+        pred = on_grid(model(x.to(device)), y.shape[-1])
         if not torch.isfinite(pred).all():
             raise FloatingPointError("Invalid logits")
         scores.append(dice((pred >= 0).float(), y.to(device)))
@@ -42,6 +42,8 @@ def fit(a, device):
         "target": a.target,
         "seed": a.seed,
         "size": a.size,
+        "eval_size": a.eval_size or a.size,
+        "sampler": a.sampler,
         "batch": a.batch,
         "lr": a.lr,
         "workers": a.workers,
@@ -61,6 +63,8 @@ def fit(a, device):
     history = []
     if a.resume:
         ck = torch.load(directory / "last.pt", map_location="cpu", weights_only=True)
+        ck["config"].setdefault("eval_size", ck["size"])
+        ck["config"].setdefault("sampler", "random")
         if ck["config"] != config or ck["manifest"] != manifest:
             raise ValueError("Resume requires unchanged settings and source file lists")
         net.load_state_dict(ck["model"])
@@ -82,8 +86,11 @@ def fit(a, device):
         "num_workers": a.workers,
         "pin_memory": device == "cuda",
     }
-    loader = DataLoader(ROI(train, a.size, True), shuffle=True, **options)
-    valid = DataLoader(ROI(val, a.size), **options)
+    sampler = BalancedDomains(train, a.seed) if a.sampler == "balanced" else None
+    loader = DataLoader(
+        ROI(train, a.size, True), sampler=sampler, shuffle=sampler is None, **options
+    )
+    valid = DataLoader(ROI(val, a.size, mask_size=config["eval_size"]), **options)
     writer = None
     if a.tensorboard:
         from torch.utils.tensorboard import SummaryWriter
@@ -95,6 +102,8 @@ def fit(a, device):
             # Epoch-local RNG streams allow restarting at epoch boundaries.
             random.seed(a.seed + epoch)
             torch.manual_seed(a.seed + epoch)
+            if sampler is not None:
+                sampler.set_epoch(epoch)
             net.train()
             total = 0.0
             for x, y in loader:
@@ -123,6 +132,8 @@ def fit(a, device):
                 "epoch": epoch,
                 "target": a.target,
                 "size": a.size,
+                "eval_size": a.eval_size or a.size,
+                "sampler": a.sampler,
                 "seed": a.seed,
             }
             if row["mean_dice"] > best:
@@ -155,6 +166,10 @@ def arguments():
     p.add_argument("root", type=Path)
     p.add_argument("--target", type=int, choices=range(1, 5), default=4)
     p.add_argument("--seed", type=int, default=1337)
+    p.add_argument(
+        "--eval-size", type=int, help="Validation and test grid (default: input size)"
+    )
+    p.add_argument("--sampler", choices=("random", "balanced"), default="random")
     p.add_argument("--size", type=int, default=256)
     p.add_argument(
         "--epochs", type=int, default=1, help="Total including completed epochs"
@@ -179,6 +194,7 @@ def arguments():
     if (
         min(a.batch, a.epochs) < 1
         or a.size < 32
+        or (a.eval_size is not None and a.eval_size < 1)
         or min(a.visuals, a.workers) < 0
         or not a.lr > 0
     ):

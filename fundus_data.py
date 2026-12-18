@@ -3,7 +3,7 @@ import random
 import numpy as np
 import torch
 from PIL import Image
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, Sampler
 
 
 def pairs(root, domain, split):
@@ -32,7 +32,8 @@ def source_split(root, target, seed):
 
 
 class ROI(Dataset):
-    def __init__(self, rows, size, augment=False):
+    def __init__(self, rows, size, augment=False, mask_size=None):
+        self.mask_size = (mask_size or size,) * 2
         self.rows, self.size, self.augment = rows, (size, size), augment
 
     def __len__(self):
@@ -44,7 +45,7 @@ class ROI(Dataset):
             if im.size != lab.size:
                 raise ValueError(f"Size mismatch: {image}")
             x = im.convert("RGB").resize(self.size, Image.Resampling.BILINEAR)
-            y = lab.convert("L").resize(self.size, Image.Resampling.NEAREST)
+            y = lab.convert("L").resize(self.mask_size, Image.Resampling.NEAREST)
         x = torch.from_numpy(np.array(x)).permute(2, 0, 1).float() / 127.5 - 1
         y = torch.from_numpy(np.array(y))
         # OC first, then OD including the cup. DoFE grayscale encoding.
@@ -54,3 +55,32 @@ class ROI(Dataset):
         if self.augment and random.random() < 0.5:
             x, y = x.flip(-1), y.flip(-1)
         return x, y
+
+
+class BalancedDomains(Sampler):
+    """Cycle through source domains and reshuffle exhausted pools."""
+
+    def __init__(self, rows, seed):
+        self.seed = seed
+        self.epoch = 1
+        self.count = len(rows)
+        self.groups = {}
+        for i, (image, _) in enumerate(rows):
+            self.groups.setdefault(image.parents[3].name, []).append(i)
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+
+    def __len__(self):
+        return self.count
+
+    def __iter__(self):
+        rng = random.Random(self.seed + self.epoch)
+        domains = sorted(self.groups)
+        pools = {d: [] for d in domains}
+        for i in range(self.count):
+            d = domains[(i + self.epoch - 1) % len(domains)]
+            if not pools[d]:
+                pools[d] = self.groups[d].copy()
+                rng.shuffle(pools[d])
+            yield pools[d].pop()

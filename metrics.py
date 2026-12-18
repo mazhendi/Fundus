@@ -41,6 +41,13 @@ def measure(pred, truth):
         result.update({f"{name}_{k}": v for k, v in region(p, y).items()})
     pc, pd = map(height, pred)
     tc, td = map(height, truth)
+    result.update(
+        gt_oc_height=tc,
+        gt_od_height=td,
+        pred_oc_height=pc,
+        pred_od_height=pd,
+        vcdr_bias=pc / pd - tc / td if pd and td else None,
+    )
     result["empty_od"] = int(pd == 0)
     result["empty_oc"] = int(pc == 0)
     result["vcdr_mae"] = abs(pc / pd - tc / td) if pd and td else None
@@ -74,3 +81,22 @@ def overlay(x, pred, truth, path):
             panel[boundary(mask)] = color
         panels.append(panel)
     Image.fromarray(np.concatenate(panels, axis=1)).save(path)
+
+
+def scale_groups(records):
+    ordered = sorted(records, key=lambda r: (r["gt_oc_height"], r["image"]))
+    k = len(ordered) // 4
+    if not k:
+        return {}
+    return {
+        name: dict(
+            summarize(rows),
+            min_height=rows[0]["gt_oc_height"],
+            max_height=rows[-1]["gt_oc_height"],
+        )
+        for name, rows in (
+            ("small", ordered[:k]),
+            ("middle", ordered[k:-k]),
+            ("large", ordered[-k:]),
+        )
+    }
