@@ -32,7 +32,8 @@ def source_split(root, target, seed):
 
 
 class ROI(Dataset):
-    def __init__(self, rows, size, augment=False, mask_size=None):
+    def __init__(self, rows, size, augment=False, mask_size=None, validity=None):
+        self.validity = validity
         self.mask_size = (mask_size or size,) * 2
         self.rows, self.size, self.augment = rows, (size, size), augment
 
@@ -54,6 +55,10 @@ class ROI(Dataset):
         y = torch.stack([y <= 50, y <= 200]).float()
         if self.augment and random.random() < 0.5:
             x, y = x.flip(-1), y.flip(-1)
+        if self.validity is not None:
+            valid = torch.tensor(self.validity[image], dtype=torch.bool)
+            y[~valid] = 0
+            return x, y, valid
         return x, y
 
 

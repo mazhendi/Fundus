@@ -35,7 +35,12 @@ def dice(p, y):
     return (2 * (p * y).sum(dims) + 1e-6) / ((p + y).sum(dims) + 1e-6)
 
 
-def loss(z, y):
+def loss(z, y, valid=None):
+    if valid is not None:
+        # Each annotated image/structure pair contributes equally.
+        bce = F.binary_cross_entropy_with_logits(z, y, reduction="none").mean((-1, -2))
+        per_label = bce + 1 - dice(z.sigmoid(), y)
+        return (per_label * valid).sum() / valid.sum().clamp_min(1)
     return F.binary_cross_entropy_with_logits(z, y) + 1 - dice(z.sigmoid(), y).mean()
 
 

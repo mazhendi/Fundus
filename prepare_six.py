@@ -12,7 +12,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 COUNTS = {
     "rim": 159,
@@ -122,7 +122,11 @@ def samples(dofe, archives):
                 yield "chaksu", split + "_" + i, split, z, x, discs[i], cups[i]
 
 
-def convert(row, dest):
+def label_values(oc, od):
+    return {255} | ({0} if oc else set()) | ({128} if od else set())
+
+
+def convert(row, dest, full=False):
     name, i, split, z, x, y, other = row
 
     def read(p):
@@ -139,6 +143,10 @@ def convert(row, dest):
         "box": "",
         "roi_hash": "",
     }
+
+    oc = od = True
+    if full:
+        info.update(oc_valid=1, od_valid=1, annotation="both")
 
     def skip(reason):
         info["status"] = reason
@@ -162,14 +170,37 @@ def convert(row, dest):
         lab.paste(0, mask=ImageChops.darker(cup, disc))
     elif name in ("g1020", "origa"):
         if name == "g1020":
-            tags = sorted(
-                s["label"]
-                for s in json.loads(read(other))["shapes"]
-                if s["label"] != "discLoc"
-            )
+            shapes = [
+                s for s in json.loads(read(other))["shapes"] if s["label"] != "discLoc"
+            ]
+            tags = sorted(s["label"] for s in shapes)
             if tags != ["cup", "disc"]:
-                return skip("json_" + "_".join(tags))
-        if lab.mode != "L" or {v for _, v in (lab.getcolors() or [])} != {0, 1, 2}:
+                if not full:
+                    return skip("json_" + "_".join(tags))
+                if tags == ["disc"]:
+                    oc = False
+                    info["annotation"] = "disc_only"
+                elif tags == ["disc", "disc"]:
+                    # The mirror PNG only retains one of the two contours.
+                    # Use the larger annotated polygon, never infer a cup.
+                    def polygon(shape):
+                        out = Image.new("L", im.size)
+                        ImageDraw.Draw(out).polygon(
+                            [tuple(pt) for pt in shape["points"]], fill=1
+                        )
+                        return out
+
+                    lab = max(map(polygon, shapes), key=lambda m: m.histogram()[1])
+                    oc = False
+                    info["annotation"] = "double_disc_larger"
+                elif tags == ["cup"]:
+                    od = False
+                    info["annotation"] = "cup_only"
+                else:
+                    raise ValueError(f"Unknown annotation: {i} {tags}")
+                info.update(oc_valid=int(oc), od_valid=int(od))
+        expected = {0} | ({1} if od else set()) | ({2} if oc else set())
+        if lab.mode != "L" or {v for _, v in (lab.getcolors() or [])} != expected:
             return skip("classes")
         disc = lab
         lab = lab.point(ENC)
@@ -180,7 +211,7 @@ def convert(row, dest):
         if not disc.getbbox():
             return skip("empty_disc")
         l, t, r, b = disc.getbbox()
-        side = 32 * math.ceil(1.5 * max(r - l, b - t) / 32)
+        side = 32 * math.ceil((1.5 if od else 3.0) * max(r - l, b - t) / 32)
         left, top = (l + r - side) // 2, (t + b - side) // 2
         box = (left, top, left + side, top + side)
         info["box"] = ",".join(map(str, box))
@@ -188,16 +219,18 @@ def convert(row, dest):
         mask = Image.new("L", (side, side), 255)
         mask.paste(lab, (-left, -top))
         lab = mask.resize(im.size, Image.Resampling.NEAREST)
-    if {v for _, v in (lab.getcolors() or [])} != {0, 128, 255}:
+    if {v for _, v in (lab.getcolors() or [])} != label_values(oc, od):
         return skip("roi_classes")
     im = im.convert("RGB")
     info["roi_hash"] = hashlib.sha256(im.tobytes()).hexdigest()
+    if full:
+        info["mask_hash"] = hashlib.sha256(lab.tobytes()).hexdigest()
     for kind, obj in [("image", im), ("mask", lab)]:
         obj.save(dest / name / "ROIs" / kind / (i + ".png"), compress_level=1)
     return info
 
 
-def build(dofe, archives, dest, workers):
+def build(dofe, archives, dest, workers, full=False):
     rows = list(samples(dofe, archives))
     counts = Counter(row[0] for row in rows)
     print("Input", counts, flush=True)
@@ -208,15 +241,23 @@ def build(dofe, archives, dest, workers):
             (dest / n / "ROIs" / kind).mkdir(parents=True)
     with ThreadPoolExecutor(workers) as pool:
         reports = []
-        for j, info in enumerate(pool.map(lambda row: convert(row, dest), rows), 1):
+        for j, info in enumerate(
+            pool.map(lambda row: convert(row, dest, full), rows), 1
+        ):
             reports.append(info)
             if j % 250 == 0:
                 print(j, info["dataset"], flush=True)
+    if full:
+        invalid = [
+            (r["dataset"], r["id"], r["status"]) for r in reports if r["status"] != "ok"
+        ]
+        if invalid:
+            raise ValueError(f"Cannot build full cohort: {invalid[:10]}")
     seen = set()
     for r in reports:
         if r["status"] != "ok":
             continue
-        if r["sha256"] in seen or r["roi_hash"] in seen:
+        if not full and (r["sha256"] in seen or r["roi_hash"] in seen):
             r["status"] = "duplicate"
             for k in ["image", "mask"]:
                 (dest / r["dataset"] / "ROIs" / k / (r["id"] + ".png")).unlink()
@@ -227,17 +268,53 @@ def build(dofe, archives, dest, workers):
         w.writerows(reports)
     print(Counter((r["dataset"], r["status"]) for r in reports))
     usable = Counter(r["dataset"] for r in reports if r["status"] == "ok")
+    meta = {}
+    if full:
+        meta = {
+            "protocol": "full4475",
+            "audit_sha256": hashlib.sha256(
+                (dest / "audit.csv").read_bytes()
+            ).hexdigest(),
+        }
     (dest / "six.json").write_text(
         json.dumps(
             {
                 "input": counts,
                 "usable": usable,
-                "crop": "DoFE + annotation-centred 1.5D",
+                "crop": "DoFE + annotation-centred 1.5D"
+                + (" (3x cup for cup-only)" if full else ""),
+                **meta,
             },
             indent=2,
         ),
         encoding="utf-8",
     )
+
+
+def full_audit(dest, summary):
+    path = dest / "audit.csv"
+    if hashlib.sha256(path.read_bytes()).hexdigest() != summary["audit_sha256"]:
+        raise ValueError("Audit fingerprint mismatch")
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    if Counter(r["dataset"] for r in rows) != COUNTS or summary["usable"] != COUNTS:
+        raise ValueError("Full inventory changed")
+    if Counter(r["annotation"] for r in rows) != {
+        "both": 4245,
+        "disc_only": 226,
+        "double_disc_larger": 3,
+        "cup_only": 1,
+    }:
+        raise ValueError("Unexpected label counts")
+    for r in rows:
+        flags = (int(r["oc_valid"]), int(r["od_valid"]))
+        if (
+            flags
+            != (r["annotation"] in ("both", "cup_only"), r["annotation"] != "cup_only")
+            or r["status"] != "ok"
+        ):
+            raise ValueError("Unexpected validity flags")
+    return rows
 
 
 def verify(dest):
@@ -248,20 +325,25 @@ def verify(dest):
         records = list(csv.DictReader(f))
     if Counter(r["dataset"] for r in records) != COUNTS:
         raise ValueError("Incomplete audit")
+    full = summary.get("protocol") == "full4475"
+    if full:
+        records = full_audit(dest, summary)
     seen = set()
     for name in COUNTS:
         base = dest / name / "ROIs"
         expected = {
-            r["id"]: r["roi_hash"]
-            for r in records
-            if r["dataset"] == name and r["status"] == "ok"
+            r["id"]: r for r in records if r["dataset"] == name and r["status"] == "ok"
         }
         if not expected or len(expected) != summary["usable"][name]:
             raise ValueError(name)
         for kind in ["image", "mask"]:
             if {p.stem for p in (base / kind).glob("*.png")} != expected.keys():
                 raise ValueError(base / kind)
-        for i, h in expected.items():
+        for i, record in expected.items():
+            h = record["roi_hash"]
+            classes = label_values(
+                int(record.get("oc_valid", 1)), int(record.get("od_valid", 1))
+            )
             with (
                 Image.open(base / "image" / (i + ".png")) as im,
                 Image.open(base / "mask" / (i + ".png")) as lab,
@@ -270,14 +352,27 @@ def verify(dest):
                     im.size != lab.size
                     or im.mode != "RGB"
                     or lab.mode != "L"
-                    or {c for _, c in (lab.getcolors() or [])} != {0, 128, 255}
+                    or {c for _, c in (lab.getcolors() or [])} != classes
                 ):
                     raise ValueError(f"Invalid pair: {name}/{i}")
-                if hashlib.sha256(im.tobytes()).hexdigest() != h or h in seen:
+                if hashlib.sha256(im.tobytes()).hexdigest() != h or (
+                    not full and h in seen
+                ):
                     raise ValueError(f"Changed/duplicate: {name}/{i}")
+                if (
+                    full
+                    and hashlib.sha256(lab.tobytes()).hexdigest() != record["mask_hash"]
+                ):
+                    raise ValueError(f"Mask changed: {name}/{i}")
                 seen.add(h)
         print(name, len(expected), "pairs OK", flush=True)
-    print("Total", len(seen), flush=True)
+    print(
+        "Total",
+        sum(summary["usable"].values()),
+        "unique ROI hashes",
+        len(seen),
+        flush=True,
+    )
 
 
 def main():
@@ -287,12 +382,22 @@ def main():
 
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dofe", type=Path, default=Path("datasets/Fundus"))
-    p.add_argument("--dest", type=Path, default=Path("datasets/Six"))
+    p.add_argument("--dest", type=Path)
+    p.add_argument(
+        "--full",
+        action="store_true",
+        help="Build all 4475 records, retaining partial labels and duplicate groups",
+    )
     p.add_argument("--cache", type=Path, default=Path("datasets/cache-six"))
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--verify-only", action="store_true")
     a = p.parse_args()
+    if a.dest is None:
+        a.dest = Path("datasets/Six4475" if a.full else "datasets/Six")
     if a.verify_only or (a.dest / "six.json").is_file():
+        existing = json.loads((a.dest / "six.json").read_text(encoding="utf-8"))
+        if a.full and existing.get("protocol") != "full4475":
+            p.error("Not a full cohort. Choose a new --dest.")
         verify(a.dest)
         return
     if not 1 <= a.workers <= 16:
@@ -308,7 +413,7 @@ def main():
             k: stack.enter_context(zipfile.ZipFile(path)) for k, path in sources.items()
         }
         stage = Path(tmp) / "Six"
-        build(a.dofe, archives, stage, a.workers)
+        build(a.dofe, archives, stage, a.workers, a.full)
         verify(stage)
         stage.rename(a.dest)
     print("Ready", a.dest)

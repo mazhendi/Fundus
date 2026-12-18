@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 
 from fundus_data import pairs
+from prepare_six import full_audit
 
 DOFE = {"rim": (2,), "drishti": (1,), "refuge": (3, 4)}
 
@@ -26,6 +27,7 @@ class Plan:
     test: list
     settings: dict
     directory: Path
+    validity: dict | None = None
 
     def manifest(self, root):
         return {
@@ -66,11 +68,76 @@ def partition(rows, key, seed, holdout):
     )
 
 
+# Table S11 provides counts, not the original patient lists or assignments.
+S11 = {
+    "rim": (111, 24, 24),
+    "drishti": (71, 14, 16),
+    "refuge": (840, 180, 180),
+    "origa": (455, 97, 98),
+    "chaksu": (941, 201, 203),
+    "g1020": (714, 153, 153),
+}
+
+
+def grouped_ids(records, mapping):
+    """Merge duplicate raw images, duplicate crops and known patient groups."""
+    parent = {}
+    seen = {}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for r in records:
+        path = f"{r['dataset']}/ROIs/image/{r['id']}.png"
+        if path in parent:
+            raise ValueError("Repeated audit path")
+        parent[path] = path
+        for field in ("sha256", "roi_hash", "patient"):
+            if field == "patient":
+                if mapping is None or path not in mapping:
+                    continue
+                label = mapping[path]
+            else:
+                label = r[field]
+            first = seen.setdefault((field, label), path)
+            parent[find(path)] = find(first)
+    return {path: find(path) for path in parent}
+
+
+def exact_partition(rows, key, seed, sizes):
+    """Fit the known singleton/pair groups into exact S11 quotas."""
+    if sum(sizes) != len(rows):
+        raise ValueError("Incorrect S11 cohort size")
+    groups = defaultdict(list)
+    for row in rows:
+        groups[key(row)].append(row)
+    names = sorted(groups)
+    random.Random(seed).shuffle(names)
+    bins = [[], [], []]
+    for name in names:
+        for batch, limit in zip(bins, sizes):
+            if len(batch) + len(groups[name]) <= limit:
+                batch.extend(groups[name])
+                break
+        else:
+            raise ValueError("Cannot meet split quotas without breaking groups")
+    return bins
+
+
 def build_plan(a):
     six_path = a.root / "six.json"
     six = (
         json.loads(six_path.read_text(encoding="utf-8")) if six_path.exists() else None
     )
+    if (a.root / "audit.csv").exists() and not six:
+        raise ValueError("Missing six.json, cannot determine label validity")
+    if six and six.get("protocol") not in (None, "full4475"):
+        raise ValueError("Unknown six-dataset protocol")
+    if six and "audit_sha256" in six and not six.get("protocol"):
+        raise ValueError("Missing full cohort protocol")
     default_sources = DATASETS if six else DOFE
     zero = a.mode == "zero"
     target = a.target
@@ -87,8 +154,27 @@ def build_plan(a):
         raise ValueError("Use distinct sources excluding the zero-shot target")
     mapping = patients(a.patients)
 
+    full = six is not None and six.get("protocol") == "full4475"
+    validity = None
+    if full:
+        records = full_audit(a.root, six)
+        groups = grouped_ids(records, mapping)
+        validity = {
+            a.root / r["dataset"] / "ROIs" / "image" / (r["id"] + ".png"): (
+                bool(int(r["oc_valid"])),
+                bool(int(r["od_valid"])),
+            )
+            for r in records
+        }
+
     def key(row):
         name = row[0].relative_to(a.root).as_posix()
+        if full:
+            if mapping is not None and name not in mapping:
+                raise ValueError("Missing patient ID for " + name)
+            if name not in groups:
+                raise ValueError("Missing audit entry for " + name)
+            return groups[name]
         if mapping is None:
             return name
         if name not in mapping:
@@ -115,9 +201,14 @@ def build_plan(a):
     train, val, test = [], [], []
     # Split separately per source, so both train and validation represent each.
     for source in sources:
-        tr, va, te = partition(
-            cohort(source), key, f"{a.split_seed}:{source}", not zero
-        )
+        rows = cohort(source)
+        split_seed = f"{a.split_seed}:{source}"
+        if full and mapping is None:
+            nval = round(0.15 * len(rows))
+            sizes = (len(rows) - nval, nval, 0) if zero else S11[source]
+            tr, va, te = exact_partition(rows, key, split_seed, sizes)
+        else:
+            tr, va, te = partition(rows, key, split_seed, not zero)
         train.extend(tr)
         val.extend(va)
         test.extend(te)
@@ -150,8 +241,31 @@ def build_plan(a):
         settings["protocol"] = "B1-six"
         settings["crop"] = six["crop"]
         out = out / "six"
+    if full:
+
+        def counts(rows):
+            labels = [validity[p] for p, _ in rows]
+            return {
+                "images": len(rows),
+                "oc": sum(v[0] for v in labels),
+                "od": sum(v[1] for v in labels),
+                "paired": sum(all(v) for v in labels),
+            }
+
+        settings.update(
+            protocol="B1-full4475",
+            audit_sha256=six["audit_sha256"],
+            split_unit="patient+duplicate"
+            if mapping is not None
+            else "image+duplicate",
+            supervision={
+                k: counts(rows)
+                for k, rows in zip(("train", "validation", "test"), partitions)
+            },
+        )
+        out = a.out / "six4475"
     directory = out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
-    return Plan(train, val, test, settings, directory)
+    return Plan(train, val, test, settings, directory, validity)
 
 
 def augment_batch(x, y, mode):

@@ -54,20 +54,25 @@ def evaluate(args, checkpoint, device, *, plan=None):
     model.to(device).eval()
     rows = plan.test if plan else pairs(args.root, args.target, "test")
     data = DataLoader(
-        ROI(rows, ck["size"], mask_size=grid), args.batch, num_workers=args.workers
+        ROI(rows, ck["size"], mask_size=grid, validity=plan.validity if plan else None),
+        args.batch,
+        num_workers=args.workers,
     )
     folder = checkpoint.parent / (checkpoint.stem + "-test")
     folder.mkdir(exist_ok=True)
     results = []
-    for x, y in data:
+    for x, y, *flags in data:
         masks = predict(model, x.to(device), grid, plan)
-        for image, p, t in zip(
-            on_grid(x, grid).numpy(), masks.cpu().numpy(), y.bool().numpy()
+        for image, p, t, valid in zip(
+            on_grid(x, grid).numpy(),
+            masks.cpu().numpy(),
+            y.bool().numpy(),
+            flags[0].tolist() if flags else [None] * len(x),
         ):
             idx = len(results)
             path = rows[idx][0]
             name = path.relative_to(args.root).as_posix() if plan else path.name
-            results.append(dict(image=name, **measure(p, t)))
+            results.append(dict(image=name, **measure(p, t, valid)))
             if idx < args.visuals:
                 overlay(image, p, t, folder / (f"{idx}-{path.name}" if plan else name))
     with (folder / "images.csv").open("w", newline="", encoding="utf-8") as f:

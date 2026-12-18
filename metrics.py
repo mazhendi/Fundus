@@ -35,7 +35,7 @@ def height(mask):
     return int(rows[-1] - rows[0] + 1) if rows.size else 0
 
 
-def measure(pred, truth):
+def measure(pred, truth, valid=None):
     result = {}
     for name, p, y in zip(("oc", "od"), pred, truth):
         result.update({f"{name}_{k}": v for k, v in region(p, y).items()})
@@ -54,6 +54,15 @@ def measure(pred, truth):
     result["outside_fraction"] = float(
         (pred[0] & ~pred[1]).sum() / max(1, pred[0].sum())
     )
+    if valid is not None:
+        for name, known in zip(("oc", "od"), valid):
+            result[name + "_valid"] = int(known)
+            if not known:
+                for metric in ("dice", "iou", "hd95", "assd"):
+                    result[f"{name}_{metric}"] = None
+                result[f"gt_{name}_height"] = None
+        if not all(valid):
+            result["vcdr_bias"] = result["vcdr_mae"] = None
     return result
 
 
@@ -68,7 +77,21 @@ def summarize(records):
         means[key] = float(np.mean(values)) if values else None
     means["n"] = len(records)
     means["vcdr_valid"] = sum(r["vcdr_mae"] is not None for r in records)
-    means["mean_dice"] = (means["oc_dice"] + means["od_dice"]) / 2
+    if "oc_valid" in records[0]:
+        for name in ("oc_valid", "od_valid"):
+            means[name] = sum(r[name] for r in records)
+        paired = [
+            (r["oc_dice"] + r["od_dice"]) / 2
+            for r in records
+            if r["oc_valid"] and r["od_valid"]
+        ]
+        means["paired_n"] = len(paired)
+        means["paired_mean_dice"] = float(np.mean(paired)) if paired else None
+    means["mean_dice"] = (
+        (means["oc_dice"] + means["od_dice"]) / 2
+        if means["oc_dice"] is not None and means["od_dice"] is not None
+        else None
+    )
     return means
 
 
@@ -84,7 +107,10 @@ def overlay(x, pred, truth, path):
 
 
 def scale_groups(records):
-    ordered = sorted(records, key=lambda r: (r["gt_oc_height"], r["image"]))
+    ordered = sorted(
+        (r for r in records if r["gt_oc_height"] is not None),
+        key=lambda r: (r["gt_oc_height"], r["image"]),
+    )
     k = len(ordered) // 4
     if not k:
         return {}

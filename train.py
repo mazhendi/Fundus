@@ -26,17 +26,23 @@ def save(obj, path):
 def validate(model, loader, device, plan=None):
     model.eval()
     scores = []
-    for x, y in loader:
+    for x, y, *flags in loader:
         pred = predict(model, x.to(device), y.shape[-1], plan)
-        scores.append(dice(pred.float(), y.to(device)))
-    return torch.cat(scores).mean(0).tolist()
+        values = dice(pred.float(), y.to(device))
+        if flags:
+            values = values.masked_fill(~flags[0].to(device), float("nan"))
+        scores.append(values)
+    means = torch.cat(scores).nanmean(0)
+    if not means.isfinite().all():
+        raise ValueError("Validation needs both structures represented")
+    return means.tolist()
 
 
 def cached(dataset, workers):
     # Single decoding pass. Each batch shares storage between its sample views.
     data = []
-    for x, y in DataLoader(dataset, batch_size=16, num_workers=workers):
-        data.extend(zip(x.clone(), y.clone()))
+    for batch in DataLoader(dataset, batch_size=16, num_workers=workers):
+        data.extend(zip(*(part.clone() for part in batch)))
     return data
 
 
@@ -102,8 +108,9 @@ def fit(a, device, *, plan=None):
         "num_workers": a.workers,
         "pin_memory": device == "cuda",
     }
-    dataset = ROI(train, a.size, not plan)
-    validation = ROI(val, a.size, mask_size=config["eval_size"])
+    validity = plan.validity if plan else None
+    dataset = ROI(train, a.size, not plan, validity=validity)
+    validation = ROI(val, a.size, mask_size=config["eval_size"], validity=validity)
     if plan and a.cache:
         dataset = cached(dataset, a.workers)
         validation = cached(validation, a.workers)
@@ -147,14 +154,16 @@ def fit(a, device, *, plan=None):
                 sampler.set_epoch(epoch)
             net.train()
             total = 0.0
-            for x, y in loader:
+            for x, y, *flags in loader:
                 optim.zero_grad(set_to_none=True)
                 x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
                 if plan:
                     x, y = augment_batch(x, y, a.augment)
                 with torch.autocast(device_type=device, enabled=amp):
                     logits = net(x)
-                objective = loss(logits.float(), y)
+                objective = loss(
+                    logits.float(), y, flags[0].to(device) if flags else None
+                )
                 if not objective.isfinite():
                     raise FloatingPointError("Nonfinite loss")
                 scaler.scale(objective).backward()
