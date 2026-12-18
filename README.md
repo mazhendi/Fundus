@@ -2,6 +2,46 @@
 
 沿用 [CDFE-Net 的 MiT-B2](https://github.com/labiip/CDFE-Net) 编码器，配合独立实现的四尺度融合头和 BCE + soft Dice 损失。用于建立跨域对照，尚未实现原文的结构与风格解耦。仅供研究。
 
+## 方案 B · 单数据集监督分割与零样本泛化
+
+参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
+
+### 快速消融
+
+```bash
+python plan_b.py datasets/Fundus
+```
+
+默认只训练一个 RIM-ONE-r3 模型，按验证集 mean Dice 保存 best.pt。训练不评估测试集。冻结方案后在原训练命令末尾加 `--test`，只加载 best.pt，输出逐图指标和汇总。使用 `--dry-run` 只检查划分，使用 `--resume` 从 last.pt 恢复原定训练，余弦周期固定，不要改总轮数。每个新变体使用不同的 `--out`。
+
+| 单库模式 | 训练 | 验证 | 测试 |
+| --- | ---: | ---: | ---: |
+| `--dataset rim` | 111 | 24 | 24 |
+| `--dataset drishti` | 70 | 15 | 16 |
+| `--dataset refuge` | 560 | 120 | 120 |
+
+每个数据集合并 DoFE 的 train 和 test 后独立随机重划约 70/15/15。REFUGE 合并 Domain3 和 Domain4，共 800 张。旧测试图可能进入新训练集，保留原文件和 LODO 结果，但两套实验不能混报、复用训练断点或直接比较。每次均由 ImageNet 编码器初始化。比较不同变体时保持 `--split-seed 1337` 固定，只改变训练种子 `--seed`，例如 1337、2025、3407。
+
+默认按图像划分，无法保证患者独立。若有可靠的患者表，传入 `--patients datasets/patients.csv`。CSV 两列为 `image,patient_id`，前者是相对于数据根目录的图像路径，后者使用跨库一致且去标识化的患者编号。同一编号整组划分，图像数会随之变化。缺失映射或跨集合患者重叠时停止。请勿上传患者表。另用 check_data.py 检查 DoFE 的重复图像。
+
+### 一次训练，整库留出
+
+```bash
+python plan_b.py datasets/Fundus --mode zero
+python plan_b.py datasets/Fundus --mode zero --test
+```
+
+默认每个源库单独保留约 15% 验证，其余混合训练。RIM-ONE 和 REFUGE 共 815 张训练、144 张验证。Drishti-GS 全部 101 张只用于测试，不参与参数更新、归一化统计或选模。训练前只登记目标文件清单并检查划分。可用 `--dataset` 切换留出库，`--sources` 显式指定源库。此前已看过旧实验结果，正式外部验证宜另留未经调参的新数据。
+
+可选的 origa、g1020、chaksu 需自行按授权准备，每库置于 `datasets/Fundus/<库名>/ROIs/{image,mask}`，同名 PNG、尺寸一致，掩膜统一为杯 0、盘沿 128、背景 255。请先核验标签方向、重复样本及患者信息。准备好后可指定 `--mode zero --dataset drishti --sources rim refuge origa g1020 chaksu`。代码不下载额外数据，不做全图定位或真实标注回退，默认实验和论文的训练库、预训练权重及增强有差异。
+
+### 训练与评估设置
+
+- 默认 256×256，50 轮，batch 8，AdamW，初始学习率 2e-4，余弦下限 1e-6，权重衰减 1e-4，梯度裁剪 1.0，CUDA 自动混合精度。可用 `--patience 15` 开启早停，默认关闭。
+- 默认用 4 个进程一次性读取并缓存训练与验证张量，每张 256 ROI 约占 1.25 MiB 主存。内存有限用 `--no-cache`，多进程受限用 `--workers 0`。每轮重新生成同步几何增强，含水平及垂直翻转、直角旋转、仿射旋转、平移和缩放，另加亮度和对比度扰动。未加入论文的弹性变形、网格畸变和 CLAHE。可用 `--augment flip` 或 `--augment none` 做对照。
+- 验证和测试均将原图、水平翻转和垂直翻转的预测还原后平均概率，再将视杯概率乘以视盘概率，按 0.5 二值化。可用 `--no-tta` 关闭三次推理，保留概率约束。比较时保持推理口径一致。旧 LODO 仍为独立阈值。
+- 默认输出 `runs/plan_b/intra-rim/split1337-seed1337/`。run.json 保存配置与三份清单，history.json 记录学习率、训练及验证耗时（不含载入和存盘）。加 `--tensorboard` 记录曲线。测试文件位于 best-test/，涵盖 Dice、IoU、HD95、ASSD、vCDR 误差和按杯高分组的统计。
+
 ## 在 WSL2 开始
 
 在 Ubuntu 的 Linux 文件系统中运行。先用 nvidia-smi 检查 Windows 驱动和 WSL GPU 支持。以下示例使用 Python 3.10–3.12、CUDA 12.4 版 PyTorch 和单张 RTX 4090。
@@ -59,7 +99,7 @@ python train_all_domains.py datasets/Fundus --weights imagenet --epochs 100 --si
 
 依次训练四折，再加载各自 best.pt 评估。中断后在原命令末尾加 --resume，已有完整断点的折恢复，尚未开始的折从头训练。若在首轮保存前中断，请另选目录。改变 --seed 可重复实验。汇总见 summary-1337.json，按域等权计算宏平均，同时报告最差域的平均 Dice。
 
-## 结果口径
+## 原四域 LODO 结果口径
 
 - best-test/images.csv 为逐图明细，summary.json 为汇总。PNG 从左到右为输入、标注和预测，黄色为 OC，青色为 OD。
 - 两通道独立以 0.5 为阈值，不做包含关系修正。outside_fraction 为预测杯在预测盘外的面积占预测杯的比例。

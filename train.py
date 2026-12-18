@@ -2,15 +2,18 @@
 
 import argparse
 import json
+import math
 import random
 from pathlib import Path
+from time import perf_counter
 
 import torch
 from torch.utils.data import DataLoader
 
-from evaluate import evaluate, on_grid
+from evaluate import evaluate, predict
 from fundus_data import ROI, BalancedDomains, source_split
 from model import Baseline, dice, initialize, loss
+from plan_data import augment_batch
 
 
 def save(obj, path):
@@ -20,23 +23,33 @@ def save(obj, path):
 
 
 @torch.inference_mode()
-def validate(model, loader, device):
+def validate(model, loader, device, plan=None):
     model.eval()
     scores = []
     for x, y in loader:
-        pred = on_grid(model(x.to(device)), y.shape[-1])
-        if not torch.isfinite(pred).all():
-            raise FloatingPointError("Invalid logits")
-        scores.append(dice((pred >= 0).float(), y.to(device)))
+        pred = predict(model, x.to(device), y.shape[-1], plan)
+        scores.append(dice(pred.float(), y.to(device)))
     return torch.cat(scores).mean(0).tolist()
 
 
-def fit(a, device):
+def cached(dataset, workers):
+    # Single decoding pass. Each batch shares storage between its sample views.
+    data = []
+    for x, y in DataLoader(dataset, batch_size=16, num_workers=workers):
+        data.extend(zip(x.clone(), y.clone()))
+    return data
+
+
+def fit(a, device, *, plan=None):
     random.seed(a.seed)
     torch.manual_seed(a.seed)
-    train, val = source_split(a.root, a.target, a.seed)
+    train, val = (
+        (plan.train, plan.validation)
+        if plan
+        else source_split(a.root, a.target, a.seed)
+    )
     print(device, "train", len(train), "source val", len(val), flush=True)
-    directory = a.out / f"d{a.target}-seed{a.seed}"
+    directory = plan.directory if plan else a.out / f"d{a.target}-seed{a.seed}"
     amp = a.amp and device == "cuda"
     config = {
         "target": a.target,
@@ -54,6 +67,9 @@ def fit(a, device):
         k: [str(im.relative_to(a.root)) for im, _ in rows]
         for k, rows in [("train", train), ("validation", val)]
     }
+    if plan:
+        config["plan"] = plan.settings
+        manifest = plan.manifest(a.root)
     net = Baseline()
     if not a.resume:
         initialize(net, a.weights)
@@ -86,11 +102,15 @@ def fit(a, device):
         "num_workers": a.workers,
         "pin_memory": device == "cuda",
     }
+    dataset = ROI(train, a.size, not plan)
+    validation = ROI(val, a.size, mask_size=config["eval_size"])
+    if plan and a.cache:
+        dataset = cached(dataset, a.workers)
+        validation = cached(validation, a.workers)
+        options["num_workers"] = 0
     sampler = BalancedDomains(train, a.seed) if a.sampler == "balanced" else None
-    loader = DataLoader(
-        ROI(train, a.size, True), sampler=sampler, shuffle=sampler is None, **options
-    )
-    valid = DataLoader(ROI(val, a.size, mask_size=config["eval_size"]), **options)
+    loader = DataLoader(dataset, sampler=sampler, shuffle=sampler is None, **options)
+    valid = DataLoader(validation, **options)
     writer = None
     if a.tensorboard:
         from torch.utils.tensorboard import SummaryWriter
@@ -99,6 +119,27 @@ def fit(a, device):
     best = max((r["mean_dice"] for r in history), default=-1.0)
     try:
         for epoch in range(len(history) + 1, a.epochs + 1):
+            if plan:
+                if (
+                    a.patience
+                    and history
+                    and len(history)
+                    - next(r["epoch"] for r in history if r["mean_dice"] == best)
+                    >= a.patience
+                ):
+                    print("Early stopping", flush=True)
+                    break
+                start = perf_counter()
+                # Closed form avoids resetting scheduler state on resume.
+                floor = plan.settings["eta_min"]
+                lr = (
+                    floor
+                    + (a.lr - floor)
+                    * (1 + math.cos(math.pi * (epoch - 1) / a.epochs))
+                    / 2
+                )
+                for group in optim.param_groups:
+                    group["lr"] = lr
             # Epoch-local RNG streams allow restarting at epoch boundaries.
             random.seed(a.seed + epoch)
             torch.manual_seed(a.seed + epoch)
@@ -108,16 +149,24 @@ def fit(a, device):
             total = 0.0
             for x, y in loader:
                 optim.zero_grad(set_to_none=True)
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                if plan:
+                    x, y = augment_batch(x, y, a.augment)
                 with torch.autocast(device_type=device, enabled=amp):
-                    logits = net(x.to(device, non_blocking=True))
-                objective = loss(logits.float(), y.to(device, non_blocking=True))
+                    logits = net(x)
+                objective = loss(logits.float(), y)
                 if not objective.isfinite():
                     raise FloatingPointError("Nonfinite loss")
                 scaler.scale(objective).backward()
+                if plan:
+                    scaler.unscale_(optim)
+                    torch.nn.utils.clip_grad_norm_(
+                        net.parameters(), plan.settings["clip_norm"]
+                    )
                 scaler.step(optim)
                 scaler.update()
                 total += objective.item() * x.size(0)
-            oc, od = validate(net, valid, device)
+            oc, od = validate(net, valid, device, plan)
             row = {
                 "epoch": epoch,
                 "loss": total / len(train),
@@ -125,6 +174,8 @@ def fit(a, device):
                 "od_dice": od,
                 "mean_dice": (oc + od) / 2,
             }
+            if plan:
+                row.update(lr=lr, train_val_seconds=perf_counter() - start)
             print(row, flush=True)
             history.append(row)
             state = {
@@ -136,6 +187,8 @@ def fit(a, device):
                 "sampler": a.sampler,
                 "seed": a.seed,
             }
+            if plan:
+                state.update(plan=plan.settings, splits=manifest)
             if row["mean_dice"] > best:
                 best = row["mean_dice"]
                 save(state, directory / "best.pt")

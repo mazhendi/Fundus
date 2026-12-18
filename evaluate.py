@@ -20,17 +20,39 @@ def on_grid(x, size):
 
 
 @torch.inference_mode()
-def evaluate(args, checkpoint, device):
+def predict(model, x, grid, plan=None):
+    if plan is None:
+        logits = on_grid(model(x), grid)
+        if not torch.isfinite(logits).all():
+            raise FloatingPointError("Invalid logits")
+        return logits >= 0
+    probs = on_grid(model(x), grid).sigmoid()
+    if plan.settings["tta"]:
+        for dim in (-1, -2):
+            probs += on_grid(model(x.flip(dim)), grid).flip(dim).sigmoid()
+        probs /= 3
+    if not torch.isfinite(probs).all():
+        raise FloatingPointError("Invalid probabilities")
+    probs[:, 0] *= probs[:, 1]
+    return probs >= 0.5
+
+
+@torch.inference_mode()
+def evaluate(args, checkpoint, device, *, plan=None):
     ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if ck["target"] != args.target:
         raise ValueError("Checkpoint target mismatch")
+    if plan is not None and (
+        ck.get("plan") != plan.settings or ck.get("splits") != plan.manifest(args.root)
+    ):
+        raise ValueError("Plan B settings or data split mismatch")
     grid = ck.get("eval_size", ck["size"])
     if args.eval_size is not None and args.eval_size != grid:
         raise ValueError("Evaluation grid must match checkpoint validation grid")
     model = Baseline()
     model.load_state_dict(ck["model"])
     model.to(device).eval()
-    rows = pairs(args.root, args.target, "test")
+    rows = plan.test if plan else pairs(args.root, args.target, "test")
     data = DataLoader(
         ROI(rows, ck["size"], mask_size=grid), args.batch, num_workers=args.workers
     )
@@ -38,17 +60,16 @@ def evaluate(args, checkpoint, device):
     folder.mkdir(exist_ok=True)
     results = []
     for x, y in data:
-        logits = on_grid(model(x.to(device)), grid)
-        if not torch.isfinite(logits).all():
-            raise FloatingPointError("Invalid logits")
+        masks = predict(model, x.to(device), grid, plan)
         for image, p, t in zip(
-            on_grid(x, grid).numpy(), (logits >= 0).cpu().numpy(), y.bool().numpy()
+            on_grid(x, grid).numpy(), masks.cpu().numpy(), y.bool().numpy()
         ):
             idx = len(results)
-            name = rows[idx][0].name
+            path = rows[idx][0]
+            name = path.relative_to(args.root).as_posix() if plan else path.name
             results.append(dict(image=name, **measure(p, t)))
             if idx < args.visuals:
-                overlay(image, p, t, folder / name)
+                overlay(image, p, t, folder / (f"{idx}-{path.name}" if plan else name))
     with (folder / "images.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=results[0])
         writer.writeheader()
@@ -63,6 +84,8 @@ def evaluate(args, checkpoint, device):
         "eval_size": grid,
         "sampler": ck.get("sampler", "random"),
     }
+    if plan:
+        report["plan"] = plan.settings
     (folder / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False))
     (folder / "scale_groups.json").write_text(
         json.dumps(scale_groups(results), indent=2, allow_nan=False)
