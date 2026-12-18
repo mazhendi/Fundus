@@ -36,8 +36,11 @@ def arguments(argv=None):
     p.add_argument("--size", type=int, default=256)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--patience", type=int, default=0, help="0 disables early stopping")
-    p.add_argument("--lr", type=float, default=2e-4)
-    p.add_argument("--weights", default="imagenet")
+    p.add_argument("--model", choices=["mit_b2", "segdino_s"], default="mit_b2")
+    p.add_argument("--lr", type=float, help="MiT-B2: 2e-4, SegDINO-S: 1e-4")
+    p.add_argument(
+        "--weights", help="encoder checkpoint path or random (smoke tests only)"
+    )
     p.add_argument("--augment", choices=["none", "flip", "strong"], default="strong")
     for flag in ["amp", "cache", "tta"]:
         p.add_argument("--" + flag, action=argparse.BooleanOptionalAction, default=True)
@@ -52,6 +55,20 @@ def arguments(argv=None):
         "--dry-run", action="store_true", help="inspect partitions without training"
     )
     a = p.parse_args(argv)
+    if a.model == "segdino_s":
+        from setup_segdino import WEIGHTS
+
+        if a.size % 16 or a.weights == "imagenet":
+            p.error("SegDINO-S requires a multiple of 16 and DINOv3 weights")
+        if a.weights is None:
+            a.weights = WEIGHTS
+        if a.lr is None:
+            a.lr = 1e-4
+    else:
+        if a.weights is None:
+            a.weights = "imagenet"
+        if a.lr is None:
+            a.lr = 2e-4
     if (
         min(a.epochs, a.batch) < 1
         or min(a.workers, a.patience, a.visuals) < 0

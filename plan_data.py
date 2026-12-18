@@ -264,6 +264,18 @@ def build_plan(a):
             },
         )
         out = a.out / "six4475"
+    if getattr(a, "model", "mit_b2") == "segdino_s":
+        from setup_segdino import DINO_REV, SEG_REV
+
+        settings.update(
+            model=a.model,
+            segdino_revision=SEG_REV,
+            dinov3_revision=DINO_REV,
+            initialization="random" if a.weights == "random" else "lvd1689m",
+        )
+        out = out / a.model
+        if a.weights == "random":
+            out = out / "random"
     directory = out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
     return Plan(train, val, test, settings, directory, validity)
 

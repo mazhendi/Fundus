@@ -2,12 +2,22 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from segbone import mit_b2
+
+def build_model(name="mit_b2"):
+    if name == "mit_b2":
+        return Baseline()
+    if name == "segdino_s":
+        from segdino import SegDinoS
+
+        return SegDinoS()
+    raise ValueError(f"Unsupported model: {name}")
 
 
 class Baseline(nn.Module):
     def __init__(self):
         super().__init__()
+        from segbone import mit_b2
+
         self.encoder = mit_b2(pretrained=False)
         self.proj = nn.ModuleList(nn.Conv2d(c, 64, 1) for c in (64, 128, 320, 512))
         self.head = nn.Sequential(
@@ -48,6 +58,8 @@ def initialize(model, weights):
     """Load the full backbone. Never silently fall back to random weights."""
     if weights == "random":
         return
+    if hasattr(model, "load_pretrained"):
+        return model.load_pretrained(weights)
     if weights == "imagenet":
         from hashlib import sha256
         from pathlib import Path

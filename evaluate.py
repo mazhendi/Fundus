@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 
 from fundus_data import ROI, pairs
 from metrics import measure, overlay, scale_groups, summarize
-from model import Baseline
+from model import build_model
 
 
 def on_grid(x, size):
@@ -49,7 +49,7 @@ def evaluate(args, checkpoint, device, *, plan=None):
     grid = ck.get("eval_size", ck["size"])
     if args.eval_size is not None and args.eval_size != grid:
         raise ValueError("Evaluation grid must match checkpoint validation grid")
-    model = Baseline()
+    model = build_model(ck.get("plan", {}).get("model", "mit_b2"))
     model.load_state_dict(ck["model"])
     model.to(device).eval()
     rows = plan.test if plan else pairs(args.root, args.target, "test")

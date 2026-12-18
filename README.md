@@ -6,6 +6,25 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### SegDINO-S 原始架构基线
+
+在 [SegDINO 作者代码](https://github.com/script-Yang/segdino_v2/tree/0965c799757924f25d5f870c177b5cb655258552)上适配 Plan B。使用 [DINOv3 ViT-S/16](https://github.com/facebookresearch/dinov3/tree/6876159a11b4df116f30f667f8c9888617df0751) 的第 3、6、9、12 层特征，原始 TPA 和单个 SAD 解码器（256 通道，GroupNorm）。仅将末层改为两个独立 logits（OC、OD），共 24,901,002 个可训练参数。跟随作者训练脚本全量微调。未加入双解码器、几何校正或边界细化。
+
+1. 在项目根目录执行 `python setup_segdino.py`。脚本从两个固定提交下载源码及各自许可证，校验解包后的 SHA-256，保存在本地 `_segdino_vendor/`。已有的 PyTorch 2.5.1 环境无需替换。此模型不依赖 `segbone.py`。
+2. 通过 [Meta 官方入口](https://github.com/facebookresearch/dinov3#pretrained-models) 取得 **ViT-S/16 LVD-1689M** 原始 PyTorch 权重，遵守 DINOv3 许可，放在 `weights/dinov3_vits16_pretrain_lvd1689m-08c60483.pth`。程序检查 SHA-256 前缀与完整编码器参数，失败即停止。请勿提交权重或授权下载链接。
+3. 已有六库 MiT-B2 单库结果时，使用以下命令。前两步分别检查实现与本地历史划分。最后一步要求 CUDA，按 G1020、ORIGA、REFUGE 顺序独立训练，每库重新加载同一份预训练权重。
+
+```bash
+python -m unittest test_segdino -v
+python run_segdino.py --dry-run
+python -u run_segdino.py
+```
+
+- 对比脚本会核对各库原有 `run.json` 的划分清单、数据审计指纹和共享设置，并检查 50 轮历史完整性。发生中断可重跑最后一条命令，已有目录走 `--resume`，缺少 `last.pt` 时停止。默认只做训练与验证，无测试集评分。按验证 mean Dice 选最佳轮次，在 `runs/plan_b/six4475/segdino_s/validation_comparison.json` 汇总两模型及差值。
+- 实验固定 256×256、batch 8、50 轮、seed 292、split_seed 1337、AMP、缓存、强增强、三视图 TTA 与原有 OC×OD 后处理。增强后从 ROI 的 [-1,1] 转为 ImageNet 标准化输入。沿用缺标屏蔽的 BCE + Dice、AdamW、梯度裁剪和余弦调度。SegDINO-S 初始学习率按作者配置取 1e-4，历史 MiT-B2 为 2e-4。两者预训练、归一化和学习率不同，差值反映整套基线表现。后续模块消融应固定 SegDINO-S 配置。
+- 无历史结果也能直接使用 `python plan_b.py datasets/Six4475 --model segdino_s --dataset g1020 --seed 292 --split-seed 1337`。输入边长需为 16 的倍数。可追加 `--dry-run` 仅检查划分，或追加 `--resume` 从相同配置恢复。显式 `--weights random` 仅用于调试，输出到独立的 `segdino_s/random/`。省略 `--model` 时沿用 MiT-B2 和原目录。
+- 单元测试仅用合成数据，模拟预训练文件以验证严格加载逻辑。正式训练前请确认日志输出了真实权重的完整 SHA-256。旧的自定义分析脚本若直接构造 `Baseline()`，加载新检查点时应改用 `model.build_model(ck.get("plan", {}).get("model", "mit_b2"))`。
+
 ### 4,475 条记录的完整协议
 
 已配置 A0 且 `datasets/Fundus` 可用时，在 WSL 项目目录执行以下命令。尚未准备 DoFE 时请先看下方安装与数据准备说明。

@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 
 from evaluate import evaluate, predict
 from fundus_data import ROI, BalancedDomains, source_split
-from model import Baseline, dice, initialize, loss
+from model import build_model, dice, initialize, loss
 from plan_data import augment_batch
 
 
@@ -76,7 +76,7 @@ def fit(a, device, *, plan=None):
     if plan:
         config["plan"] = plan.settings
         manifest = plan.manifest(a.root)
-    net = Baseline()
+    net = build_model(plan.settings.get("model", "mit_b2") if plan else "mit_b2")
     if not a.resume:
         initialize(net, a.weights)
     net.to(device)
