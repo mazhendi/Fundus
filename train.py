@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 
 from evaluate import evaluate, predict
 from fundus_data import ROI, BalancedDomains, source_split
-from model import build_model, dice, initialize, loss
+from model import build_model, dice, initialize, training_loss
 from plan_data import augment_batch
 
 
@@ -109,6 +109,7 @@ def fit(a, device, *, plan=None):
         "pin_memory": device == "cuda",
     }
     validity = plan.validity if plan else None
+    head_weights = plan.settings.get("head_weights") if plan else None
     dataset = ROI(train, a.size, not plan, validity=validity)
     validation = ROI(val, a.size, mask_size=config["eval_size"], validity=validity)
     if plan and a.cache:
@@ -161,8 +162,8 @@ def fit(a, device, *, plan=None):
                     x, y = augment_batch(x, y, a.augment)
                 with torch.autocast(device_type=device, enabled=amp):
                     logits = net(x)
-                objective = loss(
-                    logits.float(), y, flags[0].to(device) if flags else None
+                objective = training_loss(
+                    logits, y, flags[0].to(device) if flags else None, head_weights
                 )
                 if not objective.isfinite():
                     raise FloatingPointError("Nonfinite loss")

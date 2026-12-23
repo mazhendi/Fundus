@@ -276,6 +276,16 @@ def build_plan(a):
         out = out / a.model
         if a.weights == "random":
             out = out / "random"
+    elif getattr(a, "model", "mit_b2") == "mit_b2_abc":
+        settings.update(
+            model=a.model,
+            head_weights=[8, 4, 2, 1],
+            fusion="concat_1x1",
+            initialization="random" if a.weights == "random" else "pretrained",
+        )
+        out = out / a.model
+        if a.weights == "random":
+            out = out / "random"
     directory = out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
     return Plan(train, val, test, settings, directory, validity)
 

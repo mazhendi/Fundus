@@ -6,6 +6,10 @@ from torch import nn
 def build_model(name="mit_b2"):
     if name == "mit_b2":
         return Baseline()
+    if name == "mit_b2_abc":
+        from fundus_abc import FundusABC
+
+        return FundusABC()
     if name == "segdino_s":
         from segdino import SegDinoS
 
@@ -52,6 +56,16 @@ def loss(z, y, valid=None):
         per_label = bce + 1 - dice(z.sigmoid(), y)
         return (per_label * valid).sum() / valid.sum().clamp_min(1)
     return F.binary_cross_entropy_with_logits(z, y) + 1 - dice(z.sigmoid(), y).mean()
+
+
+def training_loss(logits, y, valid=None, weights=None):
+    if weights is None:
+        return loss(logits.float(), y, valid)
+    if not isinstance(logits, tuple) or len(logits) != len(weights):
+        raise ValueError("One loss weight required for each supervised output")
+    return sum(
+        weight * loss(z.float(), y, valid) for weight, z in zip(weights, logits)
+    ) / sum(weights)
 
 
 def initialize(model, weights):

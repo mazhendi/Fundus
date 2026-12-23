@@ -6,6 +6,22 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### MiT-B2 ABC · 单次固定划分
+
+已准备 Six4475 和之前 MiT-B2 单库基线时，以下命令只运行 G1020 一次。默认仅训练和验证，不运行交叉验证，不自动评估测试集。
+
+```bash
+python -m unittest test_abc -v
+python -u plan_b.py datasets/Six4475 --mode intra --dataset g1020 --model mit_b2_abc --seed 292 --split-seed 1337 --epochs 50 --batch 8 --size 256 --check-baseline
+```
+
+- 复用原有 `segbone.py` 和 ImageNet 权重。新环境先安装依赖并执行 `python setup_encoder.py`。ABC 仅依赖现有 PyTorch，无需安装 Mamba 扩展或 SegDINO。
+- `--check-baseline` 核对同一输出根目录下原始 MiT-B2 的 `run.json`，包含训练、验证、测试文件清单、Six4475 审计指纹、协议和主要训练参数。不需要加载旧模型。无历史基线时可省略该参数。只检查时追加 `--dry-run`。
+- 结果保存在 `runs/plan_b/six4475/mit_b2_abc/intra-g1020/split1337-seed292/`，含 `best.pt`、`last.pt`、`history.json` 和 `run.json`。中断后在原命令末尾追加 `--resume`。更换单库只改 `--dataset`。未指定 `--model` 时仍运行旧基线。
+- A 在四层使用普通 1×3、3×1 和 1×7、7×1 深度卷积，两个方向对分别融合后执行双向通道注意力，保留输入残差。前三层的 B 与 A 接收同一份原始特征。B 使用标准差为 0.05 周期/像素的互补高斯频率掩膜，低频门控高频，拼接投影后直接输出，无输入残差。两分支按通道拼接，以 1×1 卷积映射至 64 通道。
+- 最深层沿 F4 → A → C → D4 传播。C 的 SS2D 用 128 个内部通道、8 维状态，在行列正反四个序列上分别选择性扫描，恢复空间顺序后取平均。GAP 门控按通道缩放，最后加一次输入残差。FFT、通道相似度和选择性扫描使用 FP32。
+- D4 至 D1 逐级双线性上采样并与对应跳连拼接。四个解码层各产生 OC、OD 两通道 logits，训练时插值至输入大小，S1 到 S4 的 BCE + Dice 按 8、4、2、1 加权后除以 15。每一头都屏蔽缺失标注。验证和推理只取 S1，沿用三视图 TTA、OC×OD 和原来的验证集选模方式。
+
 ### SegDINO-S 原始架构基线
 
 在 [SegDINO 作者代码](https://github.com/script-Yang/segdino_v2/tree/0965c799757924f25d5f870c177b5cb655258552)上适配 Plan B。使用 [DINOv3 ViT-S/16](https://github.com/facebookresearch/dinov3/tree/6876159a11b4df116f30f667f8c9888617df0751) 的第 3、6、9、12 层特征，原始 TPA 和单个 SAD 解码器（256 通道，GroupNorm）。仅将末层改为两个独立 logits（OC、OD），共 24,901,002 个可训练参数。跟随作者训练脚本全量微调。未加入双解码器、几何校正或边界细化。

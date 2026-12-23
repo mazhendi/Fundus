@@ -36,7 +36,14 @@ def arguments(argv=None):
     p.add_argument("--size", type=int, default=256)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--patience", type=int, default=0, help="0 disables early stopping")
-    p.add_argument("--model", choices=["mit_b2", "segdino_s"], default="mit_b2")
+    p.add_argument(
+        "--model", choices=["mit_b2", "mit_b2_abc", "segdino_s"], default="mit_b2"
+    )
+    p.add_argument(
+        "--check-baseline",
+        action="store_true",
+        help="require matching MiT-B2 split and audit in the same Plan B output root",
+    )
     p.add_argument("--lr", type=float, help="MiT-B2: 2e-4, SegDINO-S: 1e-4")
     p.add_argument(
         "--weights", help="encoder checkpoint path or random (smoke tests only)"
@@ -55,6 +62,8 @@ def arguments(argv=None):
         "--dry-run", action="store_true", help="inspect partitions without training"
     )
     a = p.parse_args(argv)
+    if a.check_baseline and a.model != "mit_b2_abc":
+        p.error("--check-baseline is for mit_b2_abc")
     if a.model == "segdino_s":
         from setup_segdino import WEIGHTS
 
@@ -82,9 +91,29 @@ def arguments(argv=None):
     return a
 
 
+def check_baseline(a, plan):
+    from copy import copy
+
+    ref_args = copy(a)
+    ref_args.model = "mit_b2"
+    reference = build_plan(ref_args).directory / "run.json"
+    old = json.loads(reference.read_text())
+    shared = plan.settings.copy()
+    for key in ("model", "head_weights", "fusion", "initialization"):
+        shared.pop(key)
+    if old["manifest"] != plan.manifest(a.root) or old["config"]["plan"] != shared:
+        raise ValueError(f"Split, audit or Plan B protocol differs from {reference}")
+    for key in ("size", "seed", "batch", "lr", "weights", "sampler", "eval_size"):
+        if old["config"][key] != getattr(a, key):
+            raise ValueError(f"{key} differs from {reference}")
+    print(f"Verified MiT-B2 split, audit and protocol: {reference}", flush=True)
+
+
 def main():
     a = arguments()
     plan = build_plan(a)
+    if a.check_baseline:
+        check_baseline(a, plan)
     print(plan.directory, plan.settings, flush=True)
     print(
         "train / validation / test:",
