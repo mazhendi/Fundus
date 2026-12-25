@@ -1,0 +1,22 @@
+{
+  "dataset": "origa",
+  "best_epoch": 34,
+  "best_val_oc_dice": 0.8970820903778076,
+  "best_val_od_dice": 0.9802822470664978,
+  "best_val_mean_dice": 0.9386821687221527,
+  "best_loss": 0.11133664608984203,
+  "final_epoch": 50,
+  "final_val_oc_dice": 0.8919000029563904,
+  "final_val_od_dice": 0.9818063378334045,
+  "final_val_mean_dice": 0.9368531703948975,
+  "elapsed_s": 637.3,
+  "train_val_loop_s": 590.2,
+  "mean_epoch_s": 11.8,
+  "peak_mem_mib": 4853.0,
+  "baseline_mem_mib": 1953.0,
+  "peak_mem_delta_mib": 2900.0,
+  "gpu_util_mean_pct": 33.4,
+  "gpu_util_max_pct": 52.0,
+  "gpu_samples": 310,
+  "test_evaluated": false
+}
