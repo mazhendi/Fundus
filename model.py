@@ -3,7 +3,13 @@ import torch.nn.functional as F
 from torch import nn
 
 
-def build_model(name="mit_b2"):
+def build_model(name="mit_b2", *, modules=None):
+    if name == "anatodino_b":
+        from anatodino import AnatoDINO
+
+        return AnatoDINO("abc" if modules is None else modules)
+    if modules is not None:
+        raise ValueError("Module switches are specific to anatodino_b")
     if name == "mit_b2":
         return Baseline()
     if name == "mit_b2_abc":
@@ -15,6 +21,32 @@ def build_model(name="mit_b2"):
 
         return SegDinoS()
     raise ValueError(f"Unsupported model: {name}")
+
+
+def model_from_plan(settings):
+    return build_model(settings.get("model", "mit_b2"), modules=settings.get("modules"))
+
+
+def checkpoint_weights(net, settings):
+    state = net.state_dict()
+    if settings.get("frozen_encoder_sha256"):
+        return {k: v for k, v in state.items() if not k.startswith("encoder.")}
+    return state
+
+
+def restore_weights(net, checkpoint, weights):
+    """Restore compact V2 checkpoints with a strictly verified frozen backbone."""
+    state = checkpoint["model"]
+    digest = checkpoint.get("plan", {}).get("frozen_encoder_sha256")
+    if digest:
+        from dino_b14 import SHA256
+
+        if digest != SHA256 or any(k.startswith("encoder.") for k in state):
+            raise ValueError("Unexpected frozen encoder in checkpoint")
+        net.load_pretrained(weights)
+        state = dict(state)
+        state.update(net.encoder.state_dict(prefix="encoder."))
+    net.load_state_dict(state, strict=True)
 
 
 class Baseline(nn.Module):

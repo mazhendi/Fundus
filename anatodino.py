@@ -1,0 +1,214 @@
+"""AnatoDINO-B: frozen DINOv2, spatial CNN, and independent A/B/C ablations."""
+
+import math
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from dino_b14 import DinoB14
+
+VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
+
+
+def resize(x, size):
+    return F.interpolate(x, size=size, mode="bilinear", align_corners=False)
+
+
+def conv(cin, cout, stride=1):
+    return nn.Sequential(
+        nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False),
+        nn.GroupNorm(8, cout),
+        nn.SiLU(),
+    )
+
+
+def sample(x, offsets, radius=2.0):
+    """Sample K points per target pixel in normalized ROI coordinates.
+
+    Offsets are bounded by radius in *source* grid cells. FP32 coordinates
+    preserve subpixel precision under AMP. Return B,C,H,W,K.
+    """
+    n, pairs, h, w = offsets.shape
+    points = pairs // 2
+    with torch.autocast(device_type=x.device.type, enabled=False):
+        gx = (torch.arange(w, device=x.device).float() + 0.5) * (2 / w) - 1
+        gy = (torch.arange(h, device=x.device).float() + 0.5) * (2 / h) - 1
+        yy, xx = torch.meshgrid(gy, gx, indexing="ij")
+        base = torch.stack((xx, yy), -1).unsqueeze(2)
+        delta = offsets.float().reshape(n, points, 2, h, w).permute(0, 3, 4, 1, 2)
+        scale = delta.new_tensor([2 * radius / x.size(-1), 2 * radius / x.size(-2)])
+        grid = (base + delta.tanh() * scale).reshape(n, h, w * points, 2)
+        values = F.grid_sample(
+            x.float(), grid, padding_mode="border", align_corners=False
+        )
+    return values.reshape(n, -1, h, w, points)
+
+
+class Fusion(nn.Module):
+    """The same spatial and semantic projections exist in every variant."""
+
+    def __init__(self, channels):
+        super().__init__()
+        self.spatial = nn.Conv2d(channels // 2, channels, 1)
+        self.value = nn.Conv2d(768, channels, 1)
+        self.adapter = None
+
+    def forward(self, f, t):
+        x, v = self.spatial(f), self.value(t)
+        if self.adapter is None:
+            return x + resize(v, x.shape[-2:])
+        return self.adapter(x, t, v)
+
+
+class AGFA(nn.Module):
+    """A. CNN queries attend to four displaced DINO key/value samples."""
+
+    def __init__(self, channels):
+        super().__init__()
+        d = 32
+        self.query = nn.Conv2d(channels, d, 1)
+        self.key = nn.Conv2d(768, d, 1, bias=False)
+        self.offset = nn.Conv2d(channels, 8, 3, padding=1)
+        self.gate = nn.Conv2d(channels, channels, 1)
+        # Distinct starting locations avoid a symmetric, zero-gradient softmax.
+        nn.init.zeros_(self.offset.weight)
+        with torch.no_grad():
+            self.offset.bias.copy_(
+                torch.tensor([1, 0, -1, 0, 0, 1, 0, -1]) * math.atanh(0.5)
+            )
+
+    def forward(self, x, t, v):
+        q = self.query(x)
+        kv = sample(torch.cat((self.key(t), v), 1), self.offset(x))
+        k, values = kv.split([q.size(1), v.size(1)], dim=1)
+        score = (q.float().unsqueeze(-1) * k).sum(1, keepdim=True) / math.sqrt(
+            q.size(1)
+        )
+        z = (score.softmax(-1) * values).sum(-1).to(x.dtype)
+        return x + self.gate(z).sigmoid() * z
+
+
+class DCRM(nn.Module):
+    """B. Separate disc/cup queries, simultaneous exchange, spatial readout."""
+
+    def __init__(self, width=128, queries=4):
+        super().__init__()
+        self.project = nn.Conv2d(512, width, 1)
+        self.disc = nn.Parameter(0.02 * torch.randn(1, queries, width))
+        self.cup = nn.Parameter(0.02 * torch.randn(1, queries, width))
+        self.read_disc, self.read_cup, self.update_disc, self.update_cup, self.write = (
+            nn.MultiheadAttention(width, 4, batch_first=True) for _ in range(5)
+        )
+        self.out = nn.Conv2d(width, 512, 1)
+
+    def forward(self, e):
+        x = self.project(e).flatten(2).transpose(1, 2)
+        d = self.read_disc(self.disc.expand(len(e), -1, -1), x, x, need_weights=False)[
+            0
+        ]
+        c = self.read_cup(self.cup.expand(len(e), -1, -1), x, x, need_weights=False)[0]
+        disc = d + self.update_disc(d, c, c, need_weights=False)[0]
+        cup = c + self.update_cup(c, d, d, need_weights=False)[0]
+        tokens = torch.cat((disc, cup), 1)
+        z = self.write(x, tokens, tokens, need_weights=False)[0]
+        return e + self.out(z.transpose(1, 2).reshape(len(e), -1, *e.shape[-2:]))
+
+
+class UBR(nn.Module):
+    """C. Gate a learned correction using uncertainty in the native S2 logits."""
+
+    def __init__(self):
+        super().__init__()
+        self.detail = nn.Conv2d(32, 32, 1)
+        self.offset = nn.Conv2d(96, 2, 3, padding=1)
+        self.correct = nn.Sequential(
+            nn.Conv2d(32, 64, 3, padding=1), nn.GELU(), nn.Conv2d(64, 64, 1)
+        )
+
+    @staticmethod
+    def uncertainty(s2, size):
+        p = resize(s2.float(), size).sigmoid()
+        return (4 * p * (1 - p)).amax(1, keepdim=True)
+
+    def forward(self, d1, f1, s2):
+        u = self.uncertainty(s2, d1.shape[-2:])
+        p = self.detail(f1)
+        offset = self.offset(torch.cat((p, d1), 1))
+        z = sample(p, offset).squeeze(-1).to(p.dtype)
+        return d1 + u.to(d1.dtype) * self.correct(z)
+
+
+class AnatoDINO(nn.Module):
+    def __init__(self, modules="abc"):
+        super().__init__()
+        if modules not in VARIANTS:
+            raise ValueError(f"Unknown module combination: {modules}")
+        self.encoder = DinoB14().requires_grad_(False).eval()
+        self.register_buffer(
+            "mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+        )
+        self.register_buffer(
+            "std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+        )
+        self.stem = conv(3, 32, 2)
+        self.stages = nn.ModuleList(
+            nn.Sequential(conv(cin, cout, 2), conv(cout, cout))
+            for cin, cout in zip((32, 32, 64, 128), (32, 64, 128, 256))
+        )
+        dims = (64, 128, 256, 512)
+        self.fuse = nn.ModuleList(Fusion(c) for c in dims)
+        self.decoders = nn.ModuleList(conv(c, 64) for c in (128, 192, 320, 512))
+        self.heads = nn.ModuleList(nn.Conv2d(64, 2, 1) for _ in dims)
+        # Keep the initialization of shared layers and each optional block
+        # identical for a given seed, independent of the other switches.
+        adapters = [AGFA(c) for c in dims]
+        b, c = DCRM(), UBR()
+        if "a" in modules:
+            for fuse, adapter in zip(self.fuse, adapters):
+                fuse.adapter = adapter
+        self.b = b if "b" in modules else nn.Identity()
+        self.c = c if "c" in modules else None
+
+    def train(self, mode=True):
+        super().train(mode)
+        self.encoder.eval()
+        return self
+
+    def load_pretrained(self, weights):
+        self.encoder.load_pretrained(weights)
+
+    def forward(self, x):
+        size = x.shape[-2:]
+        # Both views see exactly the same augmented ROI. Plan B supplies [-1,1].
+        with torch.no_grad():
+            view = resize((x + 1) * 0.5, (280, 280))
+            tokens = self.encoder((view - self.mean) / self.std)
+        f = self.stem(x)
+        features, fused = [], []
+        for stage, fuse, t in zip(self.stages, self.fuse, tokens):
+            f = stage(f)
+            features.append(f)
+            fused.append(fuse(f, t))
+
+        d = self.decoders[3](self.b(fused[3]))
+        levels = [d]
+        for i in (2, 1, 0):
+            skip = fused[i]
+            d = self.decoders[i](torch.cat((skip, resize(d, skip.shape[-2:])), 1))
+            levels.append(d)
+        d1, d2, d3, d4 = reversed(levels)
+        # S2 remains a feature input to C at inference; S3/S4 are training-only.
+        if self.training or self.c is not None:
+            s2 = self.heads[1](d2)
+        if self.c is not None:
+            d1 = self.c(d1, features[0], s2)
+        s1 = resize(self.heads[0](d1), size)
+        if not self.training:
+            return s1
+        return (
+            s1,
+            resize(s2, size),
+            resize(self.heads[2](d3), size),
+            resize(self.heads[3](d4), size),
+        )

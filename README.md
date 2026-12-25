@@ -6,6 +6,39 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### AnatoDINO-B · 冻结 DINOv2-B/14 与独立消融
+
+已在本地跑完 Six4475 的 MiT-B2 单库基线时，在项目根目录运行以下命令。先检查历史划分和训练协议，再下载并校验官方权重，最后按库串行训练。前两步无需 GPU 或预训练权重。
+
+```bash
+python -m unittest test_anatodino -v
+python run_anatodino.py --datasets rim g1020 --dry-run
+python dino_b14.py
+python -u run_anatodino.py --datasets rim g1020
+```
+
+默认每库依次运行 `none a b c ab ac bc abc` 八组。只做单次固定划分训练和验证。使用 `--variants none abc` 可先比较两端，之后重跑全队列继续其他组合。队列依赖原始基线目录 `runs/plan_b/six4475/intra-<dataset>/split1337-seed292/` 中的 `run.json` 与 50 轮 `history.json`。正式训练要求 CUDA。每组固定 256×256、batch 8、50 轮、seed 292、split_seed 1337、AMP、缓存、强增强、AdamW 和初始学习率 2e-4。沿用三视图验证、OC×OD 后处理和验证 mean Dice 选模。
+
+同一增强 ROI 分成两路。空间 CNN 在原网格上训练，冻结的 [DINOv2 ViT-B/14](https://github.com/facebookresearch/dinov2) 接收 280×280 的 ImageNet 标准化输入，取第 3、6、9、12 层的 20×20 特征。八组共享相同的双编码器框架、U 形解码器和四个监督头。各头按有效标签计算 BCE + Dice，S1 至 S4 权重依次为 8、4、2、1，归一化后求和。推理只输出 S1。
+
+| 开关 | 位置和计算 | 关闭时 |
+| --- | --- | --- |
+| A · AGFA | 在 F1 至 F4 上各预测四个采样偏移，用 CNN 查询对 DINO 的局部键值加权，再门控融合 | 两路分别投影，将语义特征双线性对齐后相加 |
+| B · DCRM | 在 E4 与 Decoder 4 之间，两组各四个可学习查询读取空间特征，双向交互，再写回 E4 | 直接传递 E4 |
+| C · UBR | 在 D1 与 S1 之间，用 S2 的杯、盘概率计算逐像素不确定性，取两通道最大值，控制从 F1 重采样的细节修正量 | D1 直接进入 S1 |
+
+B 的两组查询通过分割损失联合学习，未给查询单独加器官标签。启用 C 时推理仍需内部计算 S2。固定种子下公共层初始化一致。以 `none` 为消融对照，单模块分别与 `none` 比；从完整模型去掉 A、B、C 时分别比较 `abc` 与 `bc`、`ac`、`ab`。与历史 MiT-B2 的差值还包含编码器、预训练与解码器的变化。
+
+单独训练一组可用以下入口。没有历史基线时省略 `--check-baseline`。
+
+```bash
+python -u plan_b.py datasets/Six4475 --dataset g1020 --model anatodino_b --modules ac --seed 292 --split-seed 1337 --epochs 50 --batch 8 --size 256 --check-baseline
+```
+
+- `dino_b14.py` 使用原生 PyTorch，下载官方无 register 的 `dinov2_vitb14_pretrain.pth` 至 Torch Hub 缓存并校验完整 SHA-256。已有同一文件时可跳过下载命令，给队列或单组命令加 `--weights /path/to/dinov2_vitb14_pretrain.pth`。保留该文件供续训和推理使用，正式检查点省略冻结编码器，加载时会重新验证权重。
+- 输出按 `runs/plan_b/six4475/anatodino_b/<组合>/intra-<库>/split1337-seed292/` 隔离。队列中断后可重跑原命令，已有目录走续训校验，缺失检查点时停止。单组入口续训需加 `--resume`。
+- 队列在 `runs/plan_b/six4475/anatodino_b/summaries/<组合列表>/` 按库写 CSV，含最佳轮次、三项验证 Dice、相对历史 MiT-B2 和本队列中 `none` 的百分点差值、参数量、训练与验证循环用时及 PyTorch 峰值分配显存。该显存值不含其他进程或 CUDA 上下文。
+
 ### MiT-B2 ABC · 单次固定划分
 
 已准备 Six4475 和之前 MiT-B2 单库基线时，以下命令只运行 G1020 一次。默认仅训练和验证，不运行交叉验证，不自动评估测试集。

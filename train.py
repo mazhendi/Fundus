@@ -12,7 +12,14 @@ from torch.utils.data import DataLoader
 
 from evaluate import evaluate, predict
 from fundus_data import ROI, BalancedDomains, source_split
-from model import build_model, dice, initialize, training_loss
+from model import (
+    checkpoint_weights,
+    dice,
+    initialize,
+    model_from_plan,
+    restore_weights,
+    training_loss,
+)
 from plan_data import augment_batch
 
 
@@ -76,11 +83,20 @@ def fit(a, device, *, plan=None):
     if plan:
         config["plan"] = plan.settings
         manifest = plan.manifest(a.root)
-    net = build_model(plan.settings.get("model", "mit_b2") if plan else "mit_b2")
+    settings = plan.settings if plan else {}
+    net = model_from_plan(settings)
+    v2 = settings.get("model") == "anatodino_b"
+    if v2:
+        config["parameters"] = {
+            "total": sum(p.numel() for p in net.parameters()),
+            "trainable": sum(p.numel() for p in net.parameters() if p.requires_grad),
+        }
+        print("Parameters:", config["parameters"], flush=True)
     if not a.resume:
         initialize(net, a.weights)
     net.to(device)
-    optim = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
+    trainable = [p for p in net.parameters() if p.requires_grad]
+    optim = torch.optim.AdamW(trainable, lr=a.lr, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=amp)
     history = []
     if a.resume:
@@ -89,7 +105,7 @@ def fit(a, device, *, plan=None):
         ck["config"].setdefault("sampler", "random")
         if ck["config"] != config or ck["manifest"] != manifest:
             raise ValueError("Resume requires unchanged settings and source file lists")
-        net.load_state_dict(ck["model"])
+        restore_weights(net, ck, a.weights)
         optim.load_state_dict(ck["optim"])
         scaler.load_state_dict(ck["scaler"])
         history = ck["history"]
@@ -153,6 +169,8 @@ def fit(a, device, *, plan=None):
             torch.manual_seed(a.seed + epoch)
             if sampler is not None:
                 sampler.set_epoch(epoch)
+            if v2 and device == "cuda":
+                torch.cuda.reset_peak_memory_stats()
             net.train()
             total = 0.0
             for x, y, *flags in loader:
@@ -171,7 +189,7 @@ def fit(a, device, *, plan=None):
                 if plan:
                     scaler.unscale_(optim)
                     torch.nn.utils.clip_grad_norm_(
-                        net.parameters(), plan.settings["clip_norm"]
+                        trainable, plan.settings["clip_norm"]
                     )
                 scaler.step(optim)
                 scaler.update()
@@ -186,10 +204,14 @@ def fit(a, device, *, plan=None):
             }
             if plan:
                 row.update(lr=lr, train_val_seconds=perf_counter() - start)
+            if v2 and device == "cuda":
+                row["cuda_peak_allocated_mib"] = (
+                    torch.cuda.max_memory_allocated() / 2**20
+                )
             print(row, flush=True)
             history.append(row)
             state = {
-                "model": net.state_dict(),
+                "model": checkpoint_weights(net, settings),
                 "epoch": epoch,
                 "target": a.target,
                 "size": a.size,

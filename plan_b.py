@@ -7,6 +7,7 @@ from time import perf_counter
 
 import torch
 
+from anatodino import VARIANTS
 from evaluate import evaluate
 from plan_data import DATASETS, build_plan
 from train import fit
@@ -37,7 +38,15 @@ def arguments(argv=None):
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--patience", type=int, default=0, help="0 disables early stopping")
     p.add_argument(
-        "--model", choices=["mit_b2", "mit_b2_abc", "segdino_s"], default="mit_b2"
+        "--model",
+        choices=["mit_b2", "mit_b2_abc", "segdino_s", "anatodino_b"],
+        default="mit_b2",
+    )
+    p.add_argument(
+        "--modules",
+        type=str.lower,
+        choices=VARIANTS,
+        help="AnatoDINO only: enabled modules, default abc. none retains both encoders.",
     )
     p.add_argument(
         "--check-baseline",
@@ -62,9 +71,18 @@ def arguments(argv=None):
         "--dry-run", action="store_true", help="inspect partitions without training"
     )
     a = p.parse_args(argv)
-    if a.check_baseline and a.model != "mit_b2_abc":
-        p.error("--check-baseline is for mit_b2_abc")
-    if a.model == "segdino_s":
+    if a.check_baseline and a.model not in ("mit_b2_abc", "anatodino_b"):
+        p.error("--check-baseline is for mit_b2_abc or anatodino_b")
+    if a.model != "anatodino_b" and a.modules is not None:
+        p.error("--modules requires --model anatodino_b")
+    if a.model == "anatodino_b":
+        if a.weights == "imagenet":
+            p.error("AnatoDINO requires DINOv2 ViT-B/14 weights")
+        a.modules = a.modules or "abc"
+        a.weights = a.weights or "dinov2"
+        if a.lr is None:
+            a.lr = 2e-4
+    elif a.model == "segdino_s":
         from setup_segdino import WEIGHTS
 
         if a.size % 16 or a.weights == "imagenet":
@@ -99,11 +117,25 @@ def check_baseline(a, plan):
     reference = build_plan(ref_args).directory / "run.json"
     old = json.loads(reference.read_text())
     shared = plan.settings.copy()
-    for key in ("model", "head_weights", "fusion", "initialization"):
-        shared.pop(key)
+    for key in (
+        "model",
+        "head_weights",
+        "fusion",
+        "initialization",
+        "modules",
+        "frozen_encoder_sha256",
+    ):
+        shared.pop(key, None)
     if old["manifest"] != plan.manifest(a.root) or old["config"]["plan"] != shared:
         raise ValueError(f"Split, audit or Plan B protocol differs from {reference}")
     for key in ("size", "seed", "batch", "lr", "weights", "sampler", "eval_size"):
+        if key == "weights" and a.model == "anatodino_b":
+            # Different pretrained encoders by design. Do not compare random to pretrained.
+            if (old["config"][key] == "random") != (a.weights == "random"):
+                raise ValueError(
+                    "Baseline and variant must use the same initialization regime"
+                )
+            continue
         if old["config"][key] != getattr(a, key):
             raise ValueError(f"{key} differs from {reference}")
     print(f"Verified MiT-B2 split, audit and protocol: {reference}", flush=True)

@@ -276,6 +276,19 @@ def build_plan(a):
         out = out / a.model
         if a.weights == "random":
             out = out / "random"
+    elif getattr(a, "model", "mit_b2") == "anatodino_b":
+        from dino_b14 import SHA256
+
+        settings.update(
+            model=a.model,
+            modules=a.modules,
+            head_weights=[8, 4, 2, 1],
+            initialization="random" if a.weights == "random" else "dinov2_vitb14",
+            frozen_encoder_sha256=None if a.weights == "random" else SHA256,
+        )
+        out = out / a.model / a.modules
+        if a.weights == "random":
+            out = out / "random"
     elif getattr(a, "model", "mit_b2") == "mit_b2_abc":
         settings.update(
             model=a.model,
