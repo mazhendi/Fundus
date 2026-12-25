@@ -6,6 +6,32 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D2–D5 · 固定关闭 ABC 的骨干网络对比
+
+已有 Six4475、原始 MiT-B2 单库结果（D0）和 AnatoDINO 的 `none` 结果（D1）时，在项目根目录运行以下命令。默认先 RIM 再 G1020，每库四组。D0、D1 只读取本地历史记录，无需重训。
+
+```bash
+python -m unittest test_anatodino test_backbones -v
+python run_backbones.py --dry-run
+python run_backbones.py --check-weights
+python -u run_backbones.py
+```
+
+| 实验 | DINOv2-B/14 | 空间编码器 | 可训练参数 |
+| --- | --- | --- | ---: |
+| D1 | 全冻结 | 原轻量 CNN | 2,760,360 |
+| D2 | 冻结原权重，12 层注意力的 Q、V 分别加入 LoRA，rank 8，alpha 16，上投影零初始化 | 原轻量 CNN | 3,055,272 |
+| D3 | 仅训练第 10–12 个 Transformer 块，末端 LayerNorm 保持冻结 | 原轻量 CNN | 24,028,584 |
+| D4 | 全冻结 | ImageNet ResNet-18，全部训练 | 12,928,456 |
+| D5 | 全冻结 | D0 同源的预训练 MiT-B2，全部训练 | 25,964,616 |
+
+D1–D5 均采用四层投影相加、U 形解码、四级缺标屏蔽监督。D4 空间分支使用 ImageNet 标准化；D5 沿用 D0 的 [-1, 1] 输入。D2–D5 全部可训练参数采用相同的 AdamW 初始学习率 2e-4 与原余弦调度。固定 256×256 ROI、280×280 DINO 输入、50 轮、batch 8、seed 292、split_seed 1337、AMP、缓存和三视图 TTA。仅按验证集 mean Dice 选模。此轮比较统一协议下的表现，未对各骨干分别调参。
+
+- 预检读取两组对照的 `run.json` 与 `history.json`，检查划分、审计指纹、主要训练配置和 50 轮历史。权重检查会验证 DINOv2、[ResNet-18](https://download.pytorch.org/models/resnet18-f37072fd.pth) 和 MiT-B2 的 SHA-256，缺失时下载至 Torch Hub 缓存。D5 复用本地 `segbone.py`，缺少时先执行 `python setup_encoder.py`。无需新增依赖。
+- 队列支持 `--datasets rim g1020` 和 `--variants d2 d3 d4 d5` 的子集。单组也可以执行 `python -u plan_b.py datasets/Six4475 --model anatodino_b --backbone d2 --dataset rim --seed 292 --check-baseline`。指定 `--backbone` 时强制 `--modules none`，拒绝其他组合。队列没有测试入口。
+- 每组保存在 `runs/plan_b/six4475/anatodino_b/backbones/<编号>/intra-<库>/split1337-seed292/`。检查点保留 D2 的 LoRA 或 D3 的解冻块以及所有空间分支参数，冻结部分从原始权重恢复。中断后重跑同一队列可续训，已有目录缺少关键文件或配置不匹配时停止。
+- 同级的 `backbones/summaries/d2_d3_d4_d5/` 存放分组日志与每库 CSV。每完成一组即更新，列出最佳验证轮次、OC/OD/mean Dice、相对 D0 和 D1 的差值（百分点）、总参数及可训练参数、训练与验证循环耗时及 PyTorch 峰值分配显存。
+
 ### AnatoDINO-B · 冻结 DINOv2-B/14 与独立消融
 
 已在本地跑完 Six4475 的 MiT-B2 单库基线时，在项目根目录运行以下命令。先检查历史划分和训练协议，再下载并校验官方权重，最后按库串行训练。前两步无需 GPU 或预训练权重。

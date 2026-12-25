@@ -286,7 +286,31 @@ def build_plan(a):
             initialization="random" if a.weights == "random" else "dinov2_vitb14",
             frozen_encoder_sha256=None if a.weights == "random" else SHA256,
         )
-        out = out / a.model / a.modules
+        if getattr(a, "backbone", None):
+            from dino_b14 import LORA_ALPHA, LORA_RANK
+            from spatial_backbones import RESNET_SHA
+
+            if a.modules != "none" or a.weights == "random":
+                raise ValueError(
+                    "Backbone screen requires pretrained weights and ABC off"
+                )
+            settings.update(
+                backbone=a.backbone,
+                adaptation={
+                    "d2": {
+                        "spatial": "cnn",
+                        "lora_qv_blocks": 12,
+                        "rank": LORA_RANK,
+                        "alpha": LORA_ALPHA,
+                    },
+                    "d3": {"spatial": "cnn", "unfrozen_blocks": [10, 11, 12]},
+                    "d4": {"spatial": "resnet18_imagenet", "sha256": RESNET_SHA},
+                    "d5": {"spatial": "mit_b2_imagenet", "source": "plan_b_mit_b2"},
+                }[a.backbone],
+            )
+            out = out / a.model / "backbones" / a.backbone
+        else:
+            out = out / a.model / a.modules
         if a.weights == "random":
             out = out / "random"
     elif getattr(a, "model", "mit_b2") == "mit_b2_abc":

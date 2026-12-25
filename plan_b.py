@@ -7,7 +7,7 @@ from time import perf_counter
 
 import torch
 
-from anatodino import VARIANTS
+from anatodino import SCREENS, VARIANTS
 from evaluate import evaluate
 from plan_data import DATASETS, build_plan
 from train import fit
@@ -43,6 +43,12 @@ def arguments(argv=None):
         default="mit_b2",
     )
     p.add_argument(
+        "--backbone",
+        type=str.lower,
+        choices=SCREENS,
+        help="D2-D5 backbone screen with all ABC modules disabled",
+    )
+    p.add_argument(
         "--modules",
         type=str.lower,
         choices=VARIANTS,
@@ -75,6 +81,12 @@ def arguments(argv=None):
         p.error("--check-baseline is for mit_b2_abc or anatodino_b")
     if a.model != "anatodino_b" and a.modules is not None:
         p.error("--modules requires --model anatodino_b")
+    if a.backbone is not None:
+        if a.model != "anatodino_b" or a.modules not in (None, "none"):
+            p.error("--backbone requires --model anatodino_b and disables ABC")
+        if a.weights == "random":
+            p.error("D2-D5 require pretrained weights")
+        a.modules = "none"
     if a.model == "anatodino_b":
         if a.weights == "imagenet":
             p.error("AnatoDINO requires DINOv2 ViT-B/14 weights")
@@ -124,6 +136,8 @@ def check_baseline(a, plan):
         "initialization",
         "modules",
         "frozen_encoder_sha256",
+        "backbone",
+        "adaptation",
     ):
         shared.pop(key, None)
     if old["manifest"] != plan.manifest(a.root) or old["config"]["plan"] != shared:

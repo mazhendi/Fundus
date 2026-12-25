@@ -8,6 +8,7 @@ from torch import nn
 
 from dino_b14 import DinoB14
 
+SCREENS = ("d2", "d3", "d4", "d5")
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
 
 
@@ -140,8 +141,11 @@ class UBR(nn.Module):
 
 
 class AnatoDINO(nn.Module):
-    def __init__(self, modules="abc"):
+    def __init__(self, modules="abc", backbone="d1"):
         super().__init__()
+        if backbone != "d1" and (backbone not in SCREENS or modules != "none"):
+            raise ValueError("D2-D5 require modules=none")
+        self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
         self.encoder = DinoB14().requires_grad_(False).eval()
@@ -170,26 +174,58 @@ class AnatoDINO(nn.Module):
         self.b = b if "b" in modules else nn.Identity()
         self.c = c if "c" in modules else None
 
+        # Configure after the common layers to preserve D1 decoder initialization.
+        self.spatial = None
+        if backbone == "d2":
+            self.encoder.enable_lora()
+        elif backbone == "d3":
+            for block in self.encoder.blocks[-3:]:
+                block.requires_grad_(True)
+        elif backbone in ("d4", "d5"):
+            from spatial_backbones import MiTSpatial, ResNet18
+
+            del self.stem, self.stages
+            self.spatial = ResNet18() if backbone == "d4" else MiTSpatial()
+            for fusion, cin, cout in zip(self.fuse, self.spatial.channels, dims):
+                fusion.spatial = nn.Conv2d(cin, cout, 1)
+        self.train()
+
     def train(self, mode=True):
         super().train(mode)
         self.encoder.eval()
+        if self.backbone == "d3":
+            for block in self.encoder.blocks[-3:]:
+                block.train(mode)
+        elif self.backbone == "d2":
+            for block in self.encoder.blocks:
+                block.attn.lora.train(mode)
         return self
 
     def load_pretrained(self, weights):
         self.encoder.load_pretrained(weights)
+        if self.spatial is not None:
+            self.spatial.load_imagenet()
+
+    def spatial_features(self, x):
+        if self.spatial is not None:
+            if self.backbone == "d4":
+                x = ((x + 1) * 0.5 - self.mean) / self.std
+            return self.spatial(x)
+        f = self.stem(x)
+        features = []
+        for stage in self.stages:
+            f = stage(f)
+            features.append(f)
+        return features
 
     def forward(self, x):
         size = x.shape[-2:]
         # Both views see exactly the same augmented ROI. Plan B supplies [-1,1].
-        with torch.no_grad():
-            view = resize((x + 1) * 0.5, (280, 280))
-            tokens = self.encoder((view - self.mean) / self.std)
-        f = self.stem(x)
-        features, fused = [], []
-        for stage, fuse, t in zip(self.stages, self.fuse, tokens):
-            f = stage(f)
-            features.append(f)
-            fused.append(fuse(f, t))
+        view = resize((x + 1) * 0.5, (280, 280))
+        # Frozen blocks with no trainable inputs build no graph. D2/D3 need gradients.
+        tokens = self.encoder((view - self.mean) / self.std)
+        features = self.spatial_features(x)
+        fused = [fuse(f, t) for fuse, f, t in zip(self.fuse, features, tokens)]
 
         d = self.decoders[3](self.b(fused[3]))
         levels = [d]

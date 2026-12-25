@@ -3,11 +3,15 @@ import torch.nn.functional as F
 from torch import nn
 
 
-def build_model(name="mit_b2", *, modules=None):
+def build_model(name="mit_b2", *, modules=None, backbone="d1"):
     if name == "anatodino_b":
         from anatodino import AnatoDINO
 
-        return AnatoDINO("abc" if modules is None else modules)
+        if modules is None:
+            modules = "abc" if backbone == "d1" else "none"
+        return AnatoDINO(modules, backbone)
+    if backbone != "d1":
+        raise ValueError("Backbone selection requires anatodino_b")
     if modules is not None:
         raise ValueError("Module switches are specific to anatodino_b")
     if name == "mit_b2":
@@ -24,13 +28,28 @@ def build_model(name="mit_b2", *, modules=None):
 
 
 def model_from_plan(settings):
-    return build_model(settings.get("model", "mit_b2"), modules=settings.get("modules"))
+    return build_model(
+        settings.get("model", "mit_b2"),
+        modules=settings.get("modules"),
+        backbone=settings.get("backbone", "d1"),
+    )
+
+
+def _encoder_updates(net):
+    return {
+        "encoder." + k for k, p in net.encoder.named_parameters() if p.requires_grad
+    }
 
 
 def checkpoint_weights(net, settings):
     state = net.state_dict()
     if settings.get("frozen_encoder_sha256"):
-        return {k: v for k, v in state.items() if not k.startswith("encoder.")}
+        updates = _encoder_updates(net)
+        return {
+            k: v
+            for k, v in state.items()
+            if not k.startswith("encoder.") or k in updates
+        }
     return state
 
 
@@ -41,11 +60,13 @@ def restore_weights(net, checkpoint, weights):
     if digest:
         from dino_b14 import SHA256
 
-        if digest != SHA256 or any(k.startswith("encoder.") for k in state):
-            raise ValueError("Unexpected frozen encoder in checkpoint")
-        net.load_pretrained(weights)
-        state = dict(state)
-        state.update(net.encoder.state_dict(prefix="encoder."))
+        updates = _encoder_updates(net)
+        present = {k for k in state if k.startswith("encoder.")}
+        if digest != SHA256 or present != updates:
+            raise ValueError("Missing or unexpected DINO updates in checkpoint")
+        # Spatial weights are fully checkpointed. Only reload the frozen DINO part.
+        net.encoder.load_pretrained(weights)
+        state = {**net.encoder.state_dict(prefix="encoder."), **state}
     net.load_state_dict(state, strict=True)
 
 

@@ -1,4 +1,4 @@
-"""Frozen DINOv2 ViT-B/14 (no registers), using PyTorch SDPA.
+"""DINOv2 ViT-B/14 (no registers), using PyTorch SDPA.
 
 State names and interpolation match facebookresearch/dinov2's dinov2_vitb14.
 No torch.hub remote code, xFormers, or torchvision needed.
@@ -33,15 +33,44 @@ def verified_path(weights="dinov2"):
     return path
 
 
+LORA_RANK = 8
+LORA_ALPHA = 16
+
+
+class QVLoRA(nn.Module):
+    """Independent low-rank updates to Q and V. Start at zero residual."""
+
+    def __init__(self):
+        super().__init__()
+
+        def branch():
+            down = nn.Linear(768, LORA_RANK, bias=False)
+            up = nn.Linear(LORA_RANK, 768, bias=False)
+            nn.init.zeros_(up.weight)
+            return nn.Sequential(down, up)
+
+        self.q = branch()
+        self.v = branch()
+
+    def forward(self, x):
+        scale = LORA_ALPHA / LORA_RANK
+        return self.q(x) * scale, self.v(x) * scale
+
+
 class Attention(nn.Module):
     def __init__(self):
         super().__init__()
         self.qkv = nn.Linear(768, 3 * 768)
         self.proj = nn.Linear(768, 768)
+        self.lora = None
 
     def forward(self, x):
         b, n, c = x.shape
         q, k, v = self.qkv(x).view(b, n, 3, 12, 64).permute(2, 0, 3, 1, 4)
+        if self.lora is not None:
+            dq, dv = self.lora(x)
+            q = q + dq.reshape(b, n, 12, 64).transpose(1, 2)
+            v = v + dv.reshape(b, n, 12, 64).transpose(1, 2)
         y = F.scaled_dot_product_attention(q, k, v)
         return self.proj(y.transpose(1, 2).reshape(b, n, c))
 
@@ -91,9 +120,15 @@ class DinoB14(nn.Module):
         state = torch.load(
             verified_path(weights), map_location="cpu", weights_only=True
         )
+        # The official checkpoint predates our LoRA branches.
+        state = dict(state)
+        state.update({k: v for k, v in self.state_dict().items() if ".lora." in k})
         self.load_state_dict(state, strict=True)
 
-    @torch.no_grad()
+    def enable_lora(self):
+        for block in self.blocks:
+            block.attn.lora = QVLoRA()
+
     def forward(self, x):
         if x.shape[-2:] != (280, 280):
             raise ValueError("Expected 280 x 280 DINO input")
