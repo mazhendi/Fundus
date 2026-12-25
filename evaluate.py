@@ -20,19 +20,27 @@ def on_grid(x, size):
 
 
 @torch.inference_mode()
+def probabilities(model, x, grid, tta):
+    """Raw and averaged probabilities before cup/disc multiplication."""
+    raw = on_grid(model(x), grid).sigmoid()
+    probs = raw.clone()
+    if tta:
+        for dim in (-1, -2):
+            probs += on_grid(model(x.flip(dim)), grid).flip(dim).sigmoid()
+        probs /= 3
+    if not torch.isfinite(probs).all():
+        raise FloatingPointError("Invalid probabilities")
+    return raw, probs
+
+
+@torch.inference_mode()
 def predict(model, x, grid, plan=None):
     if plan is None:
         logits = on_grid(model(x), grid)
         if not torch.isfinite(logits).all():
             raise FloatingPointError("Invalid logits")
         return logits >= 0
-    probs = on_grid(model(x), grid).sigmoid()
-    if plan.settings["tta"]:
-        for dim in (-1, -2):
-            probs += on_grid(model(x.flip(dim)), grid).flip(dim).sigmoid()
-        probs /= 3
-    if not torch.isfinite(probs).all():
-        raise FloatingPointError("Invalid probabilities")
+    _, probs = probabilities(model, x, grid, plan.settings["tta"])
     probs[:, 0] *= probs[:, 1]
     return probs >= 0.5
 

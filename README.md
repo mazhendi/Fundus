@@ -6,6 +6,27 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D6 · 补齐四库并与 D0 做六库逐图配对
+
+使用下节三种子实验中的共同种子 **292**，划分种子 1337。先保留六个 D0 及 RIM、G1020 两个 D6 的完整本地目录（含 `best.pt`、`run.json`、`history.json`）。沿用 analysis_v2 和 analysis_v3 的环境，需安装 matplotlib。无需旧的逐图 CSV 或概率图。
+
+```bash
+python -m unittest test_d6 test_paired_errors -v
+python run_six_d6.py --dry-run
+python -u run_six_d6.py
+```
+
+首次预检应有 8 个 reuse 和 4 个 new。仅允许补训 Drishti、ORIGA、REFUGE、Chákṣu 的 D6。沿用下节训练参数，关闭 ABC，逐库串行。重启同一命令会复用已完成的实验，符合原框架断点要求的未完成实验可续训。12 组全部完成后可用 `python -u run_six_d6.py --analysis-only` 仅重新分析。没有交叉验证、测试集推理或阈值调优。
+
+按各自验证 mean Dice 最高轮次加载两模型。核对审计指纹、划分、监督有效性和权重元数据，共用同批验证图，复算两结构 Dice，与各自历史值相差超过 1e-5 即停止。默认使用三视图平均、视杯概率乘视盘概率和 0.5 阈值。六库验证共 669 张，OC 有效 634 张，OD 有效 669 张。G1020 仅盘标注的 35 张不计入 OC 与 vCDR。空预测按原指标处理，几何测量无法定义时仅纳入两模型均可计算的配对。
+
+输出在 `runs/plan_b/six4475/paired_errors_d0_d6/split1337-seed292/<时间戳>/`。每次生成独立目录，不改动历史分析。只在内存中处理概率图。
+
+- `summary.md`、`runs.csv` 和 `paired.csv` 给出选模、Dice、IoU、HD95、ASSD、vCDR、几何误差和理想校正。差值统一为 D6 减 D0，正负计数按数值方向。Dice 越高越好，绝对误差越低越好。mean Dice 为有效 OC 均值和有效 OD 均值的平均。重复原图或 ROI 按组配对重采样 5000 次，报告差值的 95% 百分位区间。区间不反映随机种子和划分变动。六库宏平均 `six_macro` 等权，`pooled_six` 按图汇总，`pooled_source` 保留旧五库口径（排除 Drishti，620 张 OC 有效）。
+- `cup_quartiles.csv`、`partial_correlations.csv`、`perturbations.csv` 沿用 v2 的真实杯高分层、控制杯高的对比度偏相关与标注扰动。各库和各合并队列独立按真实杯高分组，两模型共用分组。同高按相对路径排序。四方向误差见 `paired.csv`，先逐图平均，正偏移表示欠覆盖。相对面积误差为正表示预测面积偏大。
+- `inference_diagnostics.csv`、`calibration.csv` 和 `paired.csv` 复用 v3 的四种推理配置、仅 OC 阈值扫描、测量回归、Bland–Altman 和理想质心及面积校正。理想校正使用真值，增益反映可校正空间，不计入正式成绩。验证集同时用于选模，结论只作探索性分析。
+- `private/per_image.csv` 含相对路径、两模型逐图测量与差值，仅留本地。不要上传逐图明细、图像、权重或概率图。
+
 ### D6 · RIM 和 G1020 三种子配对实验
 
 固定 Six4475 的单库划分 `split_seed=1337`，对 D0、D5、D6 分别使用训练种子 292、293、294。按验证集 mean Dice 选择每次训练的最佳轮次。全程不做交叉验证或测试集评分。
