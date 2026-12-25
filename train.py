@@ -23,6 +23,12 @@ from model import (
 from plan_data import augment_batch
 
 
+def save_history(directory, history):
+    tmp = directory / "history.json.tmp"
+    tmp.write_text(json.dumps(history, indent=2))
+    tmp.replace(directory / "history.json")
+
+
 def save(obj, path):
     tmp = path.with_suffix(".tmp")
     torch.save(obj, tmp)
@@ -86,6 +92,9 @@ def fit(a, device, *, plan=None):
     settings = plan.settings if plan else {}
     net = model_from_plan(settings)
     v2 = settings.get("model") == "anatodino_b"
+    track_peak = v2 or (
+        plan is not None and settings.get("model", "mit_b2") == "mit_b2"
+    )
     if v2:
         config["parameters"] = {
             "total": sum(p.numel() for p in net.parameters()),
@@ -112,6 +121,10 @@ def fit(a, device, *, plan=None):
         del ck
         if not (directory / "best.pt").exists():
             raise FileNotFoundError("Missing best.pt")
+        if len(history) == a.epochs:
+            # A process can stop between the final last.pt and history.json writes.
+            save_history(directory, history)
+            return directory / "best.pt"
         if len(history) > a.epochs:
             raise ValueError("epochs is the total count")
     else:
@@ -169,7 +182,7 @@ def fit(a, device, *, plan=None):
             torch.manual_seed(a.seed + epoch)
             if sampler is not None:
                 sampler.set_epoch(epoch)
-            if v2 and device == "cuda":
+            if track_peak and device == "cuda":
                 torch.cuda.reset_peak_memory_stats()
             net.train()
             total = 0.0
@@ -204,7 +217,7 @@ def fit(a, device, *, plan=None):
             }
             if plan:
                 row.update(lr=lr, train_val_seconds=perf_counter() - start)
-            if v2 and device == "cuda":
+            if track_peak and device == "cuda":
                 row["cuda_peak_allocated_mib"] = (
                     torch.cuda.max_memory_allocated() / 2**20
                 )
@@ -235,7 +248,7 @@ def fit(a, device, *, plan=None):
                 ),
                 directory / "last.pt",
             )
-            (directory / "history.json").write_text(json.dumps(history, indent=2))
+            save_history(directory, history)
             if writer:
                 for key, v in row.items():
                     if key != "epoch":

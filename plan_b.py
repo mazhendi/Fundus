@@ -7,7 +7,7 @@ from time import perf_counter
 
 import torch
 
-from anatodino import SCREENS, VARIANTS
+from anatodino import BACKBONES, VARIANTS
 from evaluate import evaluate
 from plan_data import DATASETS, build_plan
 from train import fit
@@ -45,8 +45,8 @@ def arguments(argv=None):
     p.add_argument(
         "--backbone",
         type=str.lower,
-        choices=SCREENS,
-        help="D2-D5 backbone screen with all ABC modules disabled",
+        choices=BACKBONES,
+        help="D2-D6 backbone screen with all ABC modules disabled",
     )
     p.add_argument(
         "--modules",
@@ -85,9 +85,15 @@ def arguments(argv=None):
         if a.model != "anatodino_b" or a.modules not in (None, "none"):
             p.error("--backbone requires --model anatodino_b and disables ABC")
         if a.weights == "random":
-            p.error("D2-D5 require pretrained weights")
+            p.error("D2-D6 require pretrained weights")
         a.modules = "none"
-    if a.model == "anatodino_b":
+    if a.backbone == "d6":
+        if a.weights not in (None, "imagenet"):
+            p.error("D6 requires ImageNet MiT-B2 only")
+        a.weights = "imagenet"
+        if a.lr is None:
+            a.lr = 2e-4
+    elif a.model == "anatodino_b":
         if a.weights == "imagenet":
             p.error("AnatoDINO requires DINOv2 ViT-B/14 weights")
         a.modules = a.modules or "abc"

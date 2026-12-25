@@ -9,6 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
+BACKBONES = (*SCREENS, "d6")
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
 
 
@@ -47,16 +48,19 @@ def sample(x, offsets, radius=2.0):
 
 
 class Fusion(nn.Module):
-    """The same spatial and semantic projections exist in every variant."""
+    """Spatial projection, with a semantic projection only for dual encoders."""
 
-    def __init__(self, channels):
+    def __init__(self, channels, *, spatial_only=None):
         super().__init__()
-        self.spatial = nn.Conv2d(channels // 2, channels, 1)
-        self.value = nn.Conv2d(768, channels, 1)
+        self.spatial = nn.Conv2d(spatial_only or channels // 2, channels, 1)
+        self.value = None if spatial_only else nn.Conv2d(768, channels, 1)
         self.adapter = None
 
-    def forward(self, f, t):
-        x, v = self.spatial(f), self.value(t)
+    def forward(self, f, t=None):
+        x = self.spatial(f)
+        if self.value is None:
+            return x
+        v = self.value(t)
         if self.adapter is None:
             return x + resize(v, x.shape[-2:])
         return self.adapter(x, t, v)
@@ -143,11 +147,25 @@ class UBR(nn.Module):
 class AnatoDINO(nn.Module):
     def __init__(self, modules="abc", backbone="d1"):
         super().__init__()
-        if backbone != "d1" and (backbone not in SCREENS or modules != "none"):
-            raise ValueError("D2-D5 require modules=none")
+        if backbone != "d1" and (backbone not in BACKBONES or modules != "none"):
+            raise ValueError("D2-D6 require modules=none")
         self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
+        if backbone == "d6":
+            # Pure spatial control. No DINO instance, semantic projections or ABC.
+            from spatial_backbones import MiTSpatial
+
+            self.encoder = None
+            self.spatial = MiTSpatial()
+            self.fuse = nn.ModuleList(
+                Fusion(out, spatial_only=cin)
+                for cin, out in zip(self.spatial.channels, (64, 128, 256, 512))
+            )
+            self._init_decoder()
+            self.b = nn.Identity()
+            self.c = None
+            return
         self.encoder = DinoB14().requires_grad_(False).eval()
         self.register_buffer(
             "mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
@@ -162,8 +180,7 @@ class AnatoDINO(nn.Module):
         )
         dims = (64, 128, 256, 512)
         self.fuse = nn.ModuleList(Fusion(c) for c in dims)
-        self.decoders = nn.ModuleList(conv(c, 64) for c in (128, 192, 320, 512))
-        self.heads = nn.ModuleList(nn.Conv2d(64, 2, 1) for _ in dims)
+        self._init_decoder()
         # Keep the initialization of shared layers and each optional block
         # identical for a given seed, independent of the other switches.
         adapters = [AGFA(c) for c in dims]
@@ -190,8 +207,14 @@ class AnatoDINO(nn.Module):
                 fusion.spatial = nn.Conv2d(cin, cout, 1)
         self.train()
 
+    def _init_decoder(self):
+        self.decoders = nn.ModuleList(conv(c, 64) for c in (128, 192, 320, 512))
+        self.heads = nn.ModuleList(nn.Conv2d(64, 2, 1) for _ in range(4))
+
     def train(self, mode=True):
         super().train(mode)
+        if self.encoder is None:
+            return self
         self.encoder.eval()
         if self.backbone == "d3":
             for block in self.encoder.blocks[-3:]:
@@ -202,7 +225,10 @@ class AnatoDINO(nn.Module):
         return self
 
     def load_pretrained(self, weights):
-        self.encoder.load_pretrained(weights)
+        if self.encoder is not None:
+            self.encoder.load_pretrained(weights)
+        elif weights != "imagenet":
+            raise ValueError("D6 uses the same ImageNet MiT-B2 as D0/D5")
         if self.spatial is not None:
             self.spatial.load_imagenet()
 
@@ -220,10 +246,11 @@ class AnatoDINO(nn.Module):
 
     def forward(self, x):
         size = x.shape[-2:]
-        # Both views see exactly the same augmented ROI. Plan B supplies [-1,1].
-        view = resize((x + 1) * 0.5, (280, 280))
-        # Frozen blocks with no trainable inputs build no graph. D2/D3 need gradients.
-        tokens = self.encoder((view - self.mean) / self.std)
+        tokens = [None] * 4
+        if self.encoder is not None:
+            # Both views see the same augmented ROI. Plan B supplies [-1,1].
+            view = resize((x + 1) * 0.5, (280, 280))
+            tokens = self.encoder((view - self.mean) / self.std)
         features = self.spatial_features(x)
         fused = [fuse(f, t) for fuse, f, t in zip(self.fuse, features, tokens)]
 

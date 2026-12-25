@@ -6,6 +6,30 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D6 · RIM 和 G1020 三种子配对实验
+
+固定 Six4475 的单库划分 `split_seed=1337`，对 D0、D5、D6 分别使用训练种子 292、293、294。按验证集 mean Dice 选择每次训练的最佳轮次。全程不做交叉验证或测试集评分。
+
+| 模型 | 编码器 | 解码与监督 | 实验用途 |
+| --- | --- | --- | --- |
+| D0 | ImageNet MiT-B2 | 历史四尺度融合头、单监督 | 原始对照 |
+| D5 | 同源 MiT-B2 与冻结 DINOv2-B/14 | 四层投影相加、U 形解码、四级监督 | 观察语义分支的增量 |
+| D6 | 同源 MiT-B2 | D5 空间投影、同一 U 形解码与四级监督 | 移除 DINOv2 和语义投影，全部 25,226,376 个参数参加训练 |
+
+三组都关闭 ABC。D5 和 D6 共用逐级解码及 S1–S4 缺标屏蔽损失，权重为 8、4、2、1。均沿用 50 轮、256×256 ROI、batch 8、AdamW 初始学习率 2e-4、余弦调度、AMP、缓存、强增强和三视图验证。训练种子相同会固定每轮的数据顺序与增强随机流，架构差异会影响随机层的初始权重。D6 不实例化 DINOv2，也无需其权重。
+
+```bash
+python -m unittest test_anatodino test_backbones test_d6 -v
+python run_d6.py --dry-run
+python -u run_d6.py
+```
+
+- 队列要求两个库已有完整的 D0 和 D5 种子 292 的 `run.json` 与 `history.json`。预检核对协议、数据指纹、划分和训练配置。首次应看到 4 个 `reuse`、14 个 `new`。正式运行前会加载并验证待训练模型的预训练权重。仍需原有的 `segbone.py`。
+- 每库补 D0、D5 各两组，D6 三组。D0 和 D5 继续使用原目录规则。D6 保存到 `runs/plan_b/six4475/anatodino_b/backbones/d6/intra-<库>/split1337-seed<种子>/`。中断后重跑队列会复用完成的记录，并从配置匹配且具备断点的未完成实验续训。配置冲突时停止。
+- 汇总目录为 `runs/plan_b/six4475/paired_d0_d5_d6/split1337-seeds292_293_294/`。每组训练日志独立追加。`runs.csv` 记录逐组最佳轮次、验证 Dice、末轮 mean Dice、参数量、训练与验证耗时和 PyTorch 峰值分配显存。历史 D0 若未记录同口径显存，该列留空。
+- `summary.csv` 提供各库及两库等权宏平均的三种子均值和样本标准差。宏平均先在每个种子内计算，再跨种子统计。`paired.csv` 按同库同种子计算 D5−D6、D6−D0、D5−D0 的差值（百分点），同时列出三次差值的均值和样本标准差。D6−D0 反映解码结构与深监督的联合变化。固定划分的种子波动不能代表更换数据划分的不确定性。
+- 只重新汇总已完成结果用 `python run_d6.py --report-only`。若需单独运行 D6，可执行 `python -u plan_b.py datasets/Six4475 --model anatodino_b --backbone d6 --dataset rim --seed 292 --check-baseline`。
+
 ### D2–D5 · 固定关闭 ABC 的骨干网络对比
 
 已有 Six4475、原始 MiT-B2 单库结果（D0）和 AnatoDINO 的 `none` 结果（D1）时，在项目根目录运行以下命令。默认先 RIM 再 G1020，每库四组。D0、D1 只读取本地历史记录，无需重训。

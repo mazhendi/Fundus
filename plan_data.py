@@ -276,6 +276,25 @@ def build_plan(a):
         out = out / a.model
         if a.weights == "random":
             out = out / "random"
+    elif (
+        getattr(a, "model", "mit_b2") == "anatodino_b"
+        and getattr(a, "backbone", None) == "d6"
+    ):
+        if a.modules != "none" or a.weights != "imagenet":
+            raise ValueError("D6 requires MiT-B2 ImageNet and ABC off")
+        settings.update(
+            model=a.model,
+            backbone="d6",
+            modules="none",
+            head_weights=[8, 4, 2, 1],
+            initialization="mit_b2_imagenet",
+            adaptation={
+                "spatial": "mit_b2_imagenet",
+                "source": "plan_b_mit_b2",
+                "semantic": None,
+            },
+        )
+        out = out / a.model / "backbones" / a.backbone
     elif getattr(a, "model", "mit_b2") == "anatodino_b":
         from dino_b14 import SHA256
 
