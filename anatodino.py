@@ -147,13 +147,15 @@ class UBR(nn.Module):
 class AnatoDINO(nn.Module):
     def __init__(self, modules="abc", backbone="d1"):
         super().__init__()
-        if backbone != "d1" and (backbone not in BACKBONES or modules != "none"):
-            raise ValueError("D2-D6 require modules=none")
+        if backbone not in ("d1", *BACKBONES) or (
+            backbone in SCREENS and modules != "none"
+        ):
+            raise ValueError("Expected D1/D6 or a D2-D5 screen with modules=none")
         self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
         if backbone == "d6":
-            # Pure spatial control. No DINO instance, semantic projections or ABC.
+            # D6 has no DINO or semantic projections. Keep the control state dict unchanged.
             from spatial_backbones import MiTSpatial
 
             self.encoder = None
@@ -165,6 +167,20 @@ class AnatoDINO(nn.Module):
             self._init_decoder()
             self.b = nn.Identity()
             self.c = None
+            self.mdc = self.rca = self.nssm = None
+            if modules != "none":
+                from d6_abc import MDC, NSSM, RCA
+
+                # Use the same initial weights for each module across ablations.
+                with torch.random.fork_rng(devices=[]):
+                    a = nn.ModuleList(MDC(ch) for ch in (64, 128, 256, 512))
+                    b, c = RCA(), NSSM()
+                if "a" in modules:
+                    self.mdc = a
+                if "b" in modules:
+                    self.rca = b
+                if "c" in modules:
+                    self.nssm = c
             return
         self.encoder = DinoB14().requires_grad_(False).eval()
         self.register_buffer(
@@ -254,15 +270,30 @@ class AnatoDINO(nn.Module):
         features = self.spatial_features(x)
         fused = [fuse(f, t) for fuse, f, t in zip(self.fuse, features, tokens)]
 
+        raw_f1 = fused[0]
+        if self.backbone == "d6" and self.mdc is not None:
+            fused = [module(f) for module, f in zip(self.mdc, fused)]
         d = self.decoders[3](self.b(fused[3]))
         levels = [d]
+        s2 = None
         for i in (2, 1, 0):
             skip = fused[i]
+            if (
+                i == 0
+                and self.backbone == "d6"
+                and (self.rca is not None or self.nssm is not None)
+            ):
+                # Use the original D2 and its head in parallel, including at inference.
+                s2 = self.heads[1](d)
+                if self.rca is not None:
+                    skip = skip + self.rca(raw_f1, d, s2)
+                if self.nssm is not None:
+                    d = self.nssm(d, s2)
             d = self.decoders[i](torch.cat((skip, resize(d, skip.shape[-2:])), 1))
             levels.append(d)
         d1, d2, d3, d4 = reversed(levels)
         # S2 remains a feature input to C at inference; S3/S4 are training-only.
-        if self.training or self.c is not None:
+        if s2 is None and (self.training or self.c is not None):
             s2 = self.heads[1](d2)
         if self.c is not None:
             d1 = self.c(d1, features[0], s2)

@@ -6,6 +6,28 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D6 · G1020 和 ORIGA 的 MDC / RCA / NSSM 消融
+
+在已有 D0 与 D6（训练种子 292、划分种子 1337）的 Six4475 环境中运行。沿用原有 MiT-B2 ImageNet 权重、256×256、batch 8、50 轮、AMP、强增强、缓存、三视图验证与 8/4/2/1 四级监督。单库独立训练，不进行交叉验证。队列只做训练和验证，不评估测试集。
+
+```bash
+python -m unittest test_d6 test_d6_abc -v
+python run_d6_abc.py --dry-run
+python -u run_d6_abc.py
+```
+
+首次预检预计复用两组 D6，按 B、C、A、ABC 顺序各训练两个库，共 8 组新实验。每库先核对原始 D0 协议、清单、审计指纹和完成的 D6 记录与最佳检查点。各组从相同预训练来源独立初始化，历史 D6 只用于对照。重跑会跳过已完成的匹配记录，配置和清单一致且断点齐全时自动续训。记录不匹配时停止。
+
+- **A / MDC** 在四级投影上分别学习中心对称深度卷积核，按像素混合水平、垂直和径向响应。
+- **B / RCA** 用 D2 构造查询，原始 F1 构造键和值。四头 9×9 局部注意力共享相关矩阵，按杯、盘沿和盘外三个区域分别归一化。两组差分按各自区域占比的几何平均值乘 2 加权，投影后加到最浅层跳连。
+- **C / NSSM** 在 D2 上采样前分出两路 32 通道特征。四向扫描按行列重置，杯分支由两条边界引导，盘分支仅由盘界引导。递推使用 PyTorch，无需额外 CUDA 扩展。
+- B 和 C 共享原始 D2 和停止梯度的 S2 预测，各自输出互不依赖。训练和推理均使用网络自身的预测。新增分支末端投影零初始化，使启用时的初始输出与相同种子的 D6 一致。保留缺失标注屏蔽逻辑。
+
+仅补两两组合可用 `python -u run_d6_abc.py --variants ab ac bc`。对全部组合生成同一张对照表可用 `python -u run_d6_abc.py --variants b c a abc ab ac bc`。单独训练一个变体可用 `python -u plan_b.py datasets/Six4475 --model anatodino_b --backbone d6 --modules b --dataset g1020 --seed 292 --check-baseline`。D6 省略 `--modules` 或指定 `none` 保留原始基线。D1 的同名开关仍指旧 AnatoDINO 模块。
+
+- 权重与历史在 `runs/plan_b/six4475/anatodino_b/backbones/d6/mdc_rca_nssm_v1/<组合>/intra-<库>/split1337-seed292/`。
+- 队列日志与 `comparison.csv` 在 `runs/plan_b/six4475/d6_abc/split1337-seed292/<时间戳>/`。每完成一组更新一次。按最佳验证 mean Dice 选轮，`delta_*_pp` 表示相对同库 D6 的百分点差值。显存为 PyTorch 峰值分配量。单种子结果仅供筛选。
+
 ### D6 · 补齐四库并与 D0 做六库逐图配对
 
 使用下节三种子实验中的共同种子 **292**，划分种子 1337。先保留六个 D0 及 RIM、G1020 两个 D6 的完整本地目录（含 `best.pt`、`run.json`、`history.json`）。沿用 analysis_v2 和 analysis_v3 的环境，需安装 matplotlib。无需旧的逐图 CSV 或概率图。

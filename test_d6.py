@@ -72,10 +72,12 @@ class D6Tests(unittest.TestCase):
             restore_weights(copy, ck, "imagenet")
         torch.testing.assert_close(copy.eval()(x), d6.eval()(x), atol=0, rtol=0)
 
-    def test_reject_abc_and_other_weights(self):
+    def test_d6_modules_and_reject_other_weights(self):
         opts = ["root", "--model", "anatodino_b", "--backbone", "d6"]
+        self.assertEqual(arguments(opts).modules, "none")
+        self.assertEqual(arguments(opts + ["--modules", "abc"]).modules, "abc")
         for bad in (
-            ["--modules", "abc"],
+            ["--modules", "invalid"],
             ["--weights", "random"],
             ["--weights", "dinov2"],
         ):
