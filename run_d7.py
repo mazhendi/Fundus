@@ -23,14 +23,24 @@ DATASETS = ("g1020", "origa")
 EXTRA = ("oc_assd", "od_assd", "oc_hd95", "od_hd95", "vcdr_mae")
 
 
+COHORTS = {"d7": ("d6", "d7"), "d8": ("d6", "d7", "d8")}
+
+
 def check_pair(control, candidate):
     a, b = control.plan, candidate.plan
+    if candidate.code == "d7":
+        decoder = {"decoder": "plain_double_conv_512_256_128_64"}
+    elif candidate.code == "d8":
+        decoder = {
+            "decoder": "plain_double_conv_512_256_128_64_32",
+            "head_strides": [2, 8, 16, 32],
+        }
+    else:
+        raise ValueError("Expected a D7 or D8 candidate")
     expected = dict(
         a.settings,
-        backbone="d7",
-        adaptation=dict(
-            a.settings["adaptation"], decoder="plain_double_conv_512_256_128_64"
-        ),
+        backbone=candidate.code,
+        adaptation={**a.settings["adaptation"], **decoder},
     )
     if (
         a.settings["protocol"] != "B1-full4475"
@@ -56,24 +66,26 @@ def check_pair(control, candidate):
         )
     ):
         raise ValueError(
-            f"Unmatched D6/D7 protocol or split for {control.args.dataset}"
+            f"Unmatched D6/{candidate.code.upper()} protocol or split for {control.args.dataset}"
         )
 
 
-def prepare(root, out):
+def prepare(root, out, target="d7"):
     jobs, counts = [], Counter()
     for ds in DATASETS:
-        control, candidate = [
-            job_for(root, out, ds, 292, name) for name in ("d6", "d7")
-        ]
-        check_pair(control, candidate)
+        group = [job_for(root, out, ds, 292, name) for name in COHORTS[target]]
+        control = group[0]
+        for candidate in group[1:]:
+            check_pair(control, candidate)
         check_baseline(control.args, control.plan)
-        for job in (control, candidate):
+        for job in group:
             status, rows = inspect_run(job)
             if status == "reuse":
                 checkpoint(job, rows)
-            elif job.code == "d6":
-                raise ValueError(f"Missing completed D6 control: {job.plan.directory}")
+            elif job.code != target:
+                raise ValueError(
+                    f"Missing completed {job.code.upper()} control: {job.plan.directory}"
+                )
             counts[status] += 1
             p = job.plan
             print(
@@ -122,46 +134,52 @@ def validation(job, rows, device):
     }
 
 
-def compare(rows):
+def compare(rows, target="d7"):
+    models = COHORTS[target]
     indexed = {(r["dataset"], r["model"]): r for r in rows}
-    if len(rows) != 4 or set(indexed) != {
-        (ds, m) for ds in DATASETS for m in ("d6", "d7")
+    if len(rows) != len(indexed) or set(indexed) != {
+        (ds, m) for ds in DATASETS for m in models
     }:
-        raise ValueError("Need both D6 and D7 for each dataset")
+        raise ValueError(f"Need one run per dataset and model: {models}")
     output = []
     for ds in (*DATASETS, "macro"):
         row = {"dataset": ds}
+        cohort = DATASETS if ds == "macro" else [ds]
         for k in (*METRICS, *EXTRA):
-            for model in ("d6", "d7"):
-                cohort = DATASETS if ds == "macro" else [ds]
+            for model in models:
                 vals = [indexed[d, model][k] for d in cohort]
                 row[f"{model}_{k}"] = mean(vals) if None not in vals else None
-            d6, d7 = row[f"d6_{k}"], row[f"d7_{k}"]
-            delta = d7 - d6 if None not in (d6, d7) else None
-            if k in METRICS:
-                row[f"delta_{k}_pp"] = 100 * delta
-            else:
-                row[f"delta_{k}"] = delta
+            for ref in models[:-1]:
+                baseline, value = row[f"{ref}_{k}"], row[f"{target}_{k}"]
+                # Keep the original D7 report schema for existing consumers.
+                prefix = "delta" if target == "d7" else f"{target}_minus_{ref}"
+                key = f"{prefix}_{k}" + ("_pp" if k in METRICS else "")
+                scale = 100 if k in METRICS else 1
+                row[key] = (
+                    None if None in (baseline, value) else scale * (value - baseline)
+                )
         output.append(row)
     return output
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(target="d7", description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--root", type=Path, default=Path("datasets/Six4475"))
     parser.add_argument("--out", type=Path, default=Path("runs/plan_b"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--report-only", action="store_true")
     a = parser.parse_args()
-    jobs = prepare(a.root, a.out)
+    jobs = prepare(a.root, a.out, target)
     if a.dry_run:
         return
-    pending = [j for j in jobs if j.code == "d7" and inspect_run(j)[0] != "reuse"]
+    pending = [j for j in jobs if j.code == target and inspect_run(j)[0] != "reuse"]
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if pending:
         if a.report_only:
-            parser.error("D7 training incomplete, --report-only cannot train")
+            parser.error(
+                f"{target.upper()} training incomplete, --report-only cannot train"
+            )
         if device != "cuda":
             raise RuntimeError("Training queue requires CUDA")
         net = model_from_plan(pending[0].plan.settings)
@@ -170,7 +188,7 @@ def main():
     dest = (
         a.out
         / "six4475"
-        / "paired_d6_d7"
+        / ("paired_" + "_".join(COHORTS[target]))
         / "split1337-seed292"
         / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     )
@@ -180,7 +198,7 @@ def main():
     for job in jobs:
         status, history = inspect_run(job)
         if status != "reuse":
-            if job.code != "d7" or a.report_only:
+            if job.code != target or a.report_only:
                 raise RuntimeError(f"Missing record: {job.label}")
             launch(job, status, dest)
             status, history = inspect_run(job)
@@ -189,7 +207,7 @@ def main():
         rows.append(validation(job, history, device))
         print("Verified validation:", rows[-1], flush=True)
         write(dest / "runs.csv", rows)
-    write(dest / "comparison.csv", compare(rows))
+    write(dest / "comparison.csv", compare(rows, target))
     print("Validation only. Test not run.", dest / "comparison.csv", flush=True)
 
 
