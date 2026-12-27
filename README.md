@@ -6,6 +6,22 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D9 · 半分辨率 RGB 跳连与 D6、D7、D8 对照
+
+D9 沿用 D8 的 MiT-B2 和 U 型解码器。两条分支读取同一个增强、归一化后的 256×256 RGB 张量。新增 CNN 用两次 3×3 Conv、GroupNorm 和 SiLU（步长 2、1，通道 3→16→16）直接提取 128×128 特征。D1 双线性上采样到 128×128 后与它拼接，双卷积将 80 通道依次变为 32、32，最后由 S1 输出杯盘 logits。同种子下，D9 保留 D8 的共享初始权重，包括融合卷积原有的 64 个输入通道。D9 从 ImageNet MiT-B2 独立训练，不载入已训练的 D8 权重。共 31,598,136 个可训练参数，比 D8 增加 7,408 个。
+
+S1–S4 仍位于 128、32、16、8 网格。训练时统一对齐到 256 网格，使用 8/4/2/1 权重及缺标屏蔽。推理只使用 S1。关闭 ABC 和 DINO，沿用 50 轮、batch 8、seed 292、split_seed 1337、AMP、缓存、强增强和三视图验证。
+
+```bash
+python -m unittest test_d6 test_d7 test_d8 test_d9 -v
+python run_d9.py --dry-run
+python -u run_d9.py
+```
+
+- 保留 D0 协议记录和 D6–D8 的历史记录及权重。首次预检应为 6 组 reuse、2 组 new。G1020 划分 714/153/153，ORIGA 划分 455/97/98。只训练 D9，任一对照缺失或协议不符即停止。不跑交叉验证或测试集。中断后可用同一命令从匹配的断点续训，仅重做汇总用 `python run_d9.py --report-only`。
+- D9 权重保存在 `runs/plan_b/six4475/anatodino_b/backbones/d9/intra-<库>/split1337-seed292/`。验证汇总保存在 `runs/plan_b/six4475/paired_d6_d7_d8_d9/split1337-seed292/<时间戳>/`。
+- `runs.csv` 记录 8 组结果，`comparison.csv` 给出单库与两库等权宏平均的 D9−D6、D9−D7、D9−D8。Dice 差为百分点，ASSD、HD95 差为 256 网格像素，vCDR MAE 差为比值。主比较 D9−D8 评估 RGB 分支与拼接卷积的联合影响，再对照 D6 的视杯和 D7 的视盘表现。
+
 ### D8 · 128×128 主监督与 D6、D7 对照
 
 D8 复用 D7 的 MiT-B2、三条原始跳连和 U 型解码器。在 256×256 输入下，将 64×64×64 的 D1 双线性上采样至 128×128，接两次 3×3 Conv、GroupNorm 和 SiLU（64→32→32 通道），再用 1×1 卷积预测杯盘。S1 移到新增层，S2/S3/S4 保持在 32/16/8 网格。训练时四路 logits 均对齐至 256×256 后按 8/4/2/1 计算缺标屏蔽损失，推理只用 S1。无第五个预测头、ABC 或 DINO。D8 共 31,590,728 个参数，比 D7 增加 27,712 个。

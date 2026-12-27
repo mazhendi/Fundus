@@ -278,11 +278,11 @@ def build_plan(a):
             out = out / "random"
     elif getattr(a, "model", "mit_b2") == "anatodino_b" and getattr(
         a, "backbone", None
-    ) in ("d6", "d7", "d8"):
+    ) in ("d6", "d7", "d8", "d9"):
         if a.weights != "imagenet":
-            raise ValueError("D6/D7/D8 require MiT-B2 ImageNet")
-        if a.backbone in ("d7", "d8") and a.modules != "none":
-            raise ValueError("D7/D8 require modules=none")
+            raise ValueError("D6/D7/D8/D9 require MiT-B2 ImageNet")
+        if a.backbone in ("d7", "d8", "d9") and a.modules != "none":
+            raise ValueError("D7/D8/D9 require modules=none")
         settings.update(
             model=a.model,
             backbone=a.backbone,
@@ -298,11 +298,13 @@ def build_plan(a):
         out = out / a.model / "backbones" / a.backbone
         if a.backbone == "d7":
             settings["adaptation"]["decoder"] = "plain_double_conv_512_256_128_64"
-        elif a.backbone == "d8":
+        elif a.backbone in ("d8", "d9"):
             settings["adaptation"].update(
                 decoder="plain_double_conv_512_256_128_64_32",
                 head_strides=[2, 8, 16, 32],
             )
+            if a.backbone == "d9":
+                settings["adaptation"]["stem"] = "rgb_conv3_s2_16_conv3_s1_16_concat"
         elif a.modules != "none":
             settings["adaptation"]["blocks"] = "mdc_rca_nssm_v1"
             out = out / "mdc_rca_nssm_v1" / a.modules

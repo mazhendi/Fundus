@@ -9,7 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
-BACKBONES = (*SCREENS, "d6", "d7", "d8")
+BACKBONES = (*SCREENS, "d6", "d7", "d8", "d9")
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
 
 
@@ -151,17 +151,17 @@ class AnatoDINO(nn.Module):
             backbone not in ("d1", "d6") and modules != "none"
         ):
             raise ValueError(
-                "Expected D1/D6 or a D2-D5/D7/D8 control with modules=none"
+                "Expected D1/D6 or a D2-D5/D7-D9 control with modules=none"
             )
         self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
-        if backbone in ("d6", "d7", "d8"):
+        if backbone in ("d6", "d7", "d8", "d9"):
             from spatial_backbones import MiTSpatial
 
             self.encoder = None
             self.spatial = MiTSpatial()
-            if backbone in ("d7", "d8"):
+            if backbone in ("d7", "d8", "d9"):
                 self._init_plain_decoder()
                 return
             self.fuse = nn.ModuleList(
@@ -228,7 +228,7 @@ class AnatoDINO(nn.Module):
         self.train()
 
     def _init_plain_decoder(self):
-        """D7 and D8 share all four decoder blocks and auxiliary heads."""
+        """D7 through D9 share all four decoder blocks and auxiliary heads."""
         widths = (64, 128, 256, 512)
         channels = self.spatial.channels
         self.up = nn.ModuleList(
@@ -242,11 +242,19 @@ class AnatoDINO(nn.Module):
             self.decoders.append(nn.Sequential(conv(cin, width), conv(width, width)))
         self.heads = nn.ModuleList(nn.Conv2d(width, 2, 1) for width in widths)
 
-        if self.backbone == "d8":
+        if self.backbone in ("d8", "d9"):
             # Preserve the D7 initialization of shared layers, including S2-S4.
             # Replace the 1/4 head rather than adding a fifth supervision term.
             self.refine = nn.Sequential(conv(64, 32), conv(32, 32))
             self.heads[0] = nn.Conv2d(32, 2, 1)
+        if self.backbone == "d9":
+            # Match D8 at the same seed, including the 64 decoder input channels.
+            # The new RGB path and its 16 kernel slices start independently.
+            self.stem = nn.Sequential(conv(3, 16, stride=2), conv(16, 16))
+            wide = nn.Conv2d(80, 32, 3, padding=1, bias=False)
+            with torch.no_grad():
+                wide.weight[:, :64].copy_(self.refine[0][0].weight)
+            self.refine[0][0] = wide
 
     def _forward_plain_decoder(self, x):
         features = self.spatial(x)
@@ -258,9 +266,13 @@ class AnatoDINO(nn.Module):
             d = self.decoders[i](torch.cat((skip, up), dim=1))
             levels.append(d)
         size = x.shape[-2:]
-        if self.backbone == "d8":
+        if self.backbone in ("d8", "d9"):
             half = tuple((n + 1) // 2 for n in size)
-            levels[-1] = self.refine(resize(d, half))
+            up = resize(d, half)
+            if self.backbone == "d9":
+                # Use the exact same augmented RGB tensor as the MiT branch.
+                up = torch.cat((up, self.stem(x)), dim=1)
+            levels[-1] = self.refine(up)
         if not self.training:
             return resize(self.heads[0](levels[-1]), size)
         return tuple(
@@ -288,7 +300,7 @@ class AnatoDINO(nn.Module):
         if self.encoder is not None:
             self.encoder.load_pretrained(weights)
         elif weights != "imagenet":
-            raise ValueError("D6/D7/D8 use the same ImageNet MiT-B2 as D0/D5")
+            raise ValueError("D6/D7/D8/D9 use the same ImageNet MiT-B2 as D0/D5")
         if self.spatial is not None:
             self.spatial.load_imagenet()
 
@@ -305,7 +317,7 @@ class AnatoDINO(nn.Module):
         return features
 
     def forward(self, x):
-        if self.backbone in ("d7", "d8"):
+        if self.backbone in ("d7", "d8", "d9"):
             return self._forward_plain_decoder(x)
         size = x.shape[-2:]
         tokens = [None] * 4

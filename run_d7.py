@@ -23,20 +23,26 @@ DATASETS = ("g1020", "origa")
 EXTRA = ("oc_assd", "od_assd", "oc_hd95", "od_hd95", "vcdr_mae")
 
 
-COHORTS = {"d7": ("d6", "d7"), "d8": ("d6", "d7", "d8")}
+COHORTS = {
+    "d7": ("d6", "d7"),
+    "d8": ("d6", "d7", "d8"),
+    "d9": ("d6", "d7", "d8", "d9"),
+}
 
 
 def check_pair(control, candidate):
     a, b = control.plan, candidate.plan
     if candidate.code == "d7":
         decoder = {"decoder": "plain_double_conv_512_256_128_64"}
-    elif candidate.code == "d8":
+    elif candidate.code in ("d8", "d9"):
         decoder = {
             "decoder": "plain_double_conv_512_256_128_64_32",
             "head_strides": [2, 8, 16, 32],
         }
+        if candidate.code == "d9":
+            decoder["stem"] = "rgb_conv3_s2_16_conv3_s1_16_concat"
     else:
-        raise ValueError("Expected a D7 or D8 candidate")
+        raise ValueError("Expected a D7, D8 or D9 candidate")
     expected = dict(
         a.settings,
         backbone=candidate.code,
