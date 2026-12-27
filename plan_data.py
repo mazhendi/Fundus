@@ -276,15 +276,16 @@ def build_plan(a):
         out = out / a.model
         if a.weights == "random":
             out = out / "random"
-    elif (
-        getattr(a, "model", "mit_b2") == "anatodino_b"
-        and getattr(a, "backbone", None) == "d6"
-    ):
+    elif getattr(a, "model", "mit_b2") == "anatodino_b" and getattr(
+        a, "backbone", None
+    ) in ("d6", "d7"):
         if a.weights != "imagenet":
-            raise ValueError("D6 requires MiT-B2 ImageNet")
+            raise ValueError("D6/D7 require MiT-B2 ImageNet")
+        if a.backbone == "d7" and a.modules != "none":
+            raise ValueError("D7 requires modules=none")
         settings.update(
             model=a.model,
-            backbone="d6",
+            backbone=a.backbone,
             modules=a.modules,
             head_weights=[8, 4, 2, 1],
             initialization="mit_b2_imagenet",
@@ -295,7 +296,9 @@ def build_plan(a):
             },
         )
         out = out / a.model / "backbones" / a.backbone
-        if a.modules != "none":
+        if a.backbone == "d7":
+            settings["adaptation"]["decoder"] = "plain_double_conv_512_256_128_64"
+        elif a.modules != "none":
             settings["adaptation"]["blocks"] = "mdc_rca_nssm_v1"
             out = out / "mdc_rca_nssm_v1" / a.modules
     elif getattr(a, "model", "mit_b2") == "anatodino_b":

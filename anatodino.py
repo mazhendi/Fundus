@@ -9,7 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
-BACKBONES = (*SCREENS, "d6")
+BACKBONES = (*SCREENS, "d6", "d7")
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
 
 
@@ -148,18 +148,20 @@ class AnatoDINO(nn.Module):
     def __init__(self, modules="abc", backbone="d1"):
         super().__init__()
         if backbone not in ("d1", *BACKBONES) or (
-            backbone in SCREENS and modules != "none"
+            backbone not in ("d1", "d6") and modules != "none"
         ):
-            raise ValueError("Expected D1/D6 or a D2-D5 screen with modules=none")
+            raise ValueError("Expected D1/D6 or a D2-D5/D7 control with modules=none")
         self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
-        if backbone == "d6":
-            # D6 has no DINO or semantic projections. Keep the control state dict unchanged.
+        if backbone in ("d6", "d7"):
             from spatial_backbones import MiTSpatial
 
             self.encoder = None
             self.spatial = MiTSpatial()
+            if backbone == "d7":
+                self._init_d7()
+                return
             self.fuse = nn.ModuleList(
                 Fusion(out, spatial_only=cin)
                 for cin, out in zip(self.spatial.channels, (64, 128, 256, 512))
@@ -223,6 +225,37 @@ class AnatoDINO(nn.Module):
                 fusion.spatial = nn.Conv2d(cin, cout, 1)
         self.train()
 
+    def _init_d7(self):
+        """Plain U decoder. Module indices 0..3 correspond to S1..S4."""
+        widths = (64, 128, 256, 512)
+        channels = self.spatial.channels
+        self.up = nn.ModuleList(
+            nn.Conv2d(deep, shallow, 1)
+            for deep, shallow in zip(widths[1:], widths[:-1])
+        )
+        self.decoders = nn.ModuleList()
+        for i, width in enumerate(widths):
+            # Direct encoder skips, including the original 320-channel F3.
+            cin = channels[i] + (width if i < 3 else 0)
+            self.decoders.append(nn.Sequential(conv(cin, width), conv(width, width)))
+        self.heads = nn.ModuleList(nn.Conv2d(width, 2, 1) for width in widths)
+
+    def _forward_d7(self, x):
+        features = self.spatial(x)
+        d = self.decoders[3](features[3])
+        levels = [d]
+        for i in (2, 1, 0):
+            skip = features[i]
+            up = self.up[i](resize(d, skip.shape[-2:]))
+            d = self.decoders[i](torch.cat((skip, up), dim=1))
+            levels.append(d)
+        size = x.shape[-2:]
+        if not self.training:
+            return resize(self.heads[0](d), size)
+        return tuple(
+            resize(head(f), size) for head, f in zip(self.heads, reversed(levels))
+        )
+
     def _init_decoder(self):
         self.decoders = nn.ModuleList(conv(c, 64) for c in (128, 192, 320, 512))
         self.heads = nn.ModuleList(nn.Conv2d(64, 2, 1) for _ in range(4))
@@ -244,7 +277,7 @@ class AnatoDINO(nn.Module):
         if self.encoder is not None:
             self.encoder.load_pretrained(weights)
         elif weights != "imagenet":
-            raise ValueError("D6 uses the same ImageNet MiT-B2 as D0/D5")
+            raise ValueError("D6/D7 use the same ImageNet MiT-B2 as D0/D5")
         if self.spatial is not None:
             self.spatial.load_imagenet()
 
@@ -261,6 +294,8 @@ class AnatoDINO(nn.Module):
         return features
 
     def forward(self, x):
+        if self.backbone == "d7":
+            return self._forward_d7(x)
         size = x.shape[-2:]
         tokens = [None] * 4
         if self.encoder is not None:
