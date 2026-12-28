@@ -9,7 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
-BACKBONES = (*SCREENS, "d6", "d7", "d8", "d9")
+BACKBONES = (*SCREENS, "d6", "d7", "d8", "d9", "d7_abc")
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
 
 
@@ -148,7 +148,7 @@ class AnatoDINO(nn.Module):
     def __init__(self, modules="abc", backbone="d1"):
         super().__init__()
         if backbone not in ("d1", *BACKBONES) or (
-            backbone not in ("d1", "d6") and modules != "none"
+            backbone not in ("d1", "d6", "d7_abc") and modules != "none"
         ):
             raise ValueError(
                 "Expected D1/D6 or a D2-D5/D7-D9 control with modules=none"
@@ -156,13 +156,17 @@ class AnatoDINO(nn.Module):
         self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
-        if backbone in ("d6", "d7", "d8", "d9"):
+        if backbone in ("d6", "d7", "d8", "d9", "d7_abc"):
             from spatial_backbones import MiTSpatial
 
             self.encoder = None
             self.spatial = MiTSpatial()
-            if backbone in ("d7", "d8", "d9"):
+            if backbone in ("d7", "d8", "d9", "d7_abc"):
                 self._init_plain_decoder()
+                if backbone == "d7_abc":
+                    from d7_abc import install
+
+                    install(self, modules)
                 return
             self.fuse = nn.ModuleList(
                 Fusion(out, spatial_only=cin)
@@ -256,12 +260,19 @@ class AnatoDINO(nn.Module):
                 wide.weight[:, :64].copy_(self.refine[0][0].weight)
             self.refine[0][0] = wide
 
-    def _forward_plain_decoder(self, x):
+    def _forward_plain_decoder(self, x, return_aux=False):
         features = self.spatial(x)
-        d = self.decoders[3](features[3])
+        normals, scale = [], None
+        bridge = features[3]
+        if hasattr(self, "as_ssm"):
+            bridge, scale = self.as_ssm(bridge)
+        d = self.decoders[3](bridge)
         levels = [d]
         for i in (2, 1, 0):
             skip = features[i]
+            if hasattr(self, "bod"):
+                skip, field = self.bod[i](skip)
+                normals.append(field)
             up = self.up[i](resize(d, skip.shape[-2:]))
             d = self.decoders[i](torch.cat((skip, up), dim=1))
             levels.append(d)
@@ -275,9 +286,12 @@ class AnatoDINO(nn.Module):
             levels[-1] = self.refine(up)
         if not self.training:
             return resize(self.heads[0](levels[-1]), size)
-        return tuple(
+        logits = tuple(
             resize(head(f), size) for head, f in zip(self.heads, reversed(levels))
         )
+        if return_aux:
+            return logits, {"normals": normals, "scale": scale}
+        return logits
 
     def _init_decoder(self):
         self.decoders = nn.ModuleList(conv(c, 64) for c in (128, 192, 320, 512))
@@ -316,9 +330,9 @@ class AnatoDINO(nn.Module):
             features.append(f)
         return features
 
-    def forward(self, x):
-        if self.backbone in ("d7", "d8", "d9"):
-            return self._forward_plain_decoder(x)
+    def forward(self, x, *, return_aux=False):
+        if self.backbone in ("d7", "d8", "d9", "d7_abc"):
+            return self._forward_plain_decoder(x, return_aux)
         size = x.shape[-2:]
         tokens = [None] * 4
         if self.encoder is not None:

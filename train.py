@@ -186,16 +186,31 @@ def fit(a, device, *, plan=None):
                 torch.cuda.reset_peak_memory_stats()
             net.train()
             total = 0.0
+            aux_totals = {}
+            use_aux = settings.get("backbone") == "d7_abc"
             for x, y, *flags in loader:
                 optim.zero_grad(set_to_none=True)
                 x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
                 if plan:
                     x, y = augment_batch(x, y, a.augment)
                 with torch.autocast(device_type=device, enabled=amp):
-                    logits = net(x)
-                objective = training_loss(
-                    logits, y, flags[0].to(device) if flags else None, head_weights
-                )
+                    if use_aux:
+                        logits, aux = net(x, return_aux=True)
+                    else:
+                        logits = net(x)
+                label_flags = flags[0].to(device) if flags else None
+                objective = training_loss(logits, y, label_flags, head_weights)
+                if use_aux:
+                    from d7_abc import auxiliary_losses
+
+                    for name, term in auxiliary_losses(aux, y, label_flags).items():
+                        objective = (
+                            objective + settings["adaptation"][name + "_weight"] * term
+                        )
+                        aux_totals[name] = aux_totals.get(
+                            name, 0
+                        ) + term.detach() * x.size(0)
+                    del aux
                 if not objective.isfinite():
                     raise FloatingPointError("Nonfinite loss")
                 scaler.scale(objective).backward()
@@ -215,6 +230,8 @@ def fit(a, device, *, plan=None):
                 "od_dice": od,
                 "mean_dice": (oc + od) / 2,
             }
+            for name, value in aux_totals.items():
+                row[name + "_loss"] = value.item() / len(train)
             if plan:
                 row.update(lr=lr, train_val_seconds=perf_counter() - start)
             if track_peak and device == "cuda":

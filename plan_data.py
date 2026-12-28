@@ -278,7 +278,7 @@ def build_plan(a):
             out = out / "random"
     elif getattr(a, "model", "mit_b2") == "anatodino_b" and getattr(
         a, "backbone", None
-    ) in ("d6", "d7", "d8", "d9"):
+    ) in ("d6", "d7", "d8", "d9", "d7_abc"):
         if a.weights != "imagenet":
             raise ValueError("D6/D7/D8/D9 require MiT-B2 ImageNet")
         if a.backbone in ("d7", "d8", "d9") and a.modules != "none":
@@ -296,7 +296,12 @@ def build_plan(a):
             },
         )
         out = out / a.model / "backbones" / a.backbone
-        if a.backbone == "d7":
+        if a.backbone == "d7_abc":
+            from d7_abc import VERSION, adaptation
+
+            settings["adaptation"].update(adaptation(a.modules))
+            out = out / VERSION / a.modules
+        elif a.backbone == "d7":
             settings["adaptation"]["decoder"] = "plain_double_conv_512_256_128_64"
         elif a.backbone in ("d8", "d9"):
             settings["adaptation"].update(

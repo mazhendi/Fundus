@@ -8,7 +8,7 @@ def build_model(name="mit_b2", *, modules=None, backbone="d1"):
         from anatodino import AnatoDINO
 
         if modules is None:
-            modules = "abc" if backbone == "d1" else "none"
+            modules = "abc" if backbone in ("d1", "d7_abc") else "none"
         return AnatoDINO(modules, backbone)
     if backbone != "d1":
         raise ValueError("Backbone selection requires anatodino_b")

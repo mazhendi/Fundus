@@ -46,13 +46,13 @@ def arguments(argv=None):
         "--backbone",
         type=str.lower,
         choices=BACKBONES,
-        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9",
+        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc",
     )
     p.add_argument(
         "--modules",
         type=str.lower,
         choices=VARIANTS,
-        help="D1 uses AnatoDINO modules (default abc), D6 uses MDC/RCA/NSSM (default none).",
+        help="D1 uses AnatoDINO modules (default abc), D6 uses MDC/RCA/NSSM, d7_abc uses BODConv/CSDA/AS-SSM.",
     )
     p.add_argument(
         "--check-baseline",
@@ -83,15 +83,17 @@ def arguments(argv=None):
         p.error("--modules requires --model anatodino_b")
     if a.backbone is not None:
         if a.model != "anatodino_b" or (
-            a.backbone != "d6" and a.modules not in (None, "none")
+            a.backbone not in ("d6", "d7_abc") and a.modules not in (None, "none")
         ):
             p.error(
-                "--backbone requires --model anatodino_b, only D6 accepts modules here"
+                "--backbone requires --model anatodino_b, D6 and d7_abc accept modules here"
             )
         if a.weights == "random":
             p.error("D2-D9 require pretrained weights")
-        a.modules = a.modules or "none"
-    if a.backbone in ("d6", "d7", "d8", "d9"):
+        a.modules = a.modules or ("abc" if a.backbone == "d7_abc" else "none")
+        if a.backbone == "d7_abc" and a.modules == "none":
+            a.backbone = "d7"
+    if a.backbone in ("d6", "d7", "d8", "d9", "d7_abc"):
         if a.weights not in (None, "imagenet"):
             p.error("D6/D7/D8/D9 require ImageNet MiT-B2 only")
         a.weights = "imagenet"

@@ -6,6 +6,30 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 · BODConv、CSDA、AS-SSM 独立消融
+
+保留 MiT-B2 ImageNet 编码器和四级深监督，S1–S4 在 64、32、16、8 网格预测杯、盘，插值到 256 网格后按 8、4、2、1 加权求均值。推理只用 S1，沿用三视图 TTA、OC×OD 和 0.5 阈值。各层独立参数。每组从相同预训练源开始，各模块在不同组合下保持相同初始权重。D7 的 best.pt 仅用于复算对照验证指标。
+
+| 开关 | 位置 | 实现 |
+|---|---|---|
+| a | F1、F2、F3 跳连 | BODConv 从单位法向场得到正交切向，沿两方向各采 5 点，深度卷积后拼接投影，残差回注 |
+| b | D1、D2、D3 | CSDA 替换双卷积中的第二块。每头 8 通道，对逐点 QK 外积求 3×3 中心和 5×5 去中心外环均值，分别做通道 softmax，中心减去可学习系数乘外环后作用于 V，再投影并加残差 |
+| c | F4 到 D4 | AS-SSM 从 F4 全局均值预测杯盘归一化宽高。两组各 64 通道，宽控水平、高控垂直，行列分别双向扫描，均值融合后投影并加残差。每轴以预测直径的一半作为基础记忆半衰距离，最小 0.5 格，相邻特征差异进一步加速衰减 |
+
+A 额外使用 0.05 倍方向损失。取增强后有效掩膜的截断有符号距离场，平滑后计算外法向，在最近有效边界 4 像素带内求余弦损失并平均三个尺度，排除等距点和零梯度。C 额外使用 0.1 倍宽高 Smooth L1 损失（beta 0.05）。两项仅训练时使用，忽略缺标及增强后为空的结构，history.json 记录未加权辅助项。B 无辅助损失。这些系数为首轮设定。消融比较包括对应辅助损失，不单独归因于结构。
+
+在原有 Six4475 环境、D0 协议记录和完整 D7 权重及日志就位后执行
+
+```bash
+python -m unittest test_d6 test_d7 test_d8 test_d9 test_d7_abc -v
+python run_d7_abc.py --dry-run
+python -u run_d7_abc.py
+```
+
+- 默认仅 G1020（714/153/153）、ORIGA（455/97/98）。首次 2 组 reuse、8 组 new，依次训练 A、B、C、ABC。50 轮、batch 8、256×256、seed 292、split_seed 1337，单次划分，只训练和验证。以最佳验证 mean Dice 选权重。重跑同一命令会校验并复用完整记录，按原框架恢复可续训的断点。
+- 可选 `--variants ab ac bc` 补双模块，`--variants a b c ab ac bc abc --report-only` 在全部完成后汇总。可加 `--datasets g1020`。单项入口为 `python plan_b.py datasets/Six4475 --model anatodino_b --backbone d7_abc --modules abc --dataset g1020 --seed 292 --check-baseline`。将 `--modules` 设为 `none` 会回到原始 D7 配置和目录，已有对照请用队列复用。
+- 模型保存在 `runs/plan_b/six4475/anatodino_b/backbones/d7_abc/bodconv_csda_asssm_v1/<组合>/intra-<库>/split1337-seed292/`。汇总与独立日志在 `runs/plan_b/six4475/d7_abc/split1337-seed292/<时间戳>/`。runs.csv 列出各次运行的参数量、资源和验证指标，comparison.csv 给出单库及等权宏平均的原 D7、变体和变体减 D7 的差值。Dice 用百分点，ASSD、HD95 用 256 网格像素，vCDR MAE 用比值。
+
 ### D9 · 半分辨率 RGB 跳连与 D6、D7、D8 对照
 
 D9 沿用 D8 的 MiT-B2 和 U 型解码器。两条分支读取同一个增强、归一化后的 256×256 RGB 张量。新增 CNN 用两次 3×3 Conv、GroupNorm 和 SiLU（步长 2、1，通道 3→16→16）直接提取 128×128 特征。D1 双线性上采样到 128×128 后与它拼接，双卷积将 80 通道依次变为 32、32，最后由 S1 输出杯盘 logits。同种子下，D9 保留 D8 的共享初始权重，包括融合卷积原有的 64 个输入通道。D9 从 ImageNet MiT-B2 独立训练，不载入已训练的 D8 权重。共 31,598,136 个可训练参数，比 D8 增加 7,408 个。
