@@ -6,6 +6,33 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 ASHS 分层监督消融（G1020、ORIGA）
+
+沿用原始 D7 的 MiT-B2、U 形解码器、四个预测头和 8/4/2/1 归一化损失权重。ABC 关闭，推理仍只用 S1，三视图 TTA、OC×OD 和 0.5 阈值保持不变。ASHS 不增加参数。使用原 Six4475、同一输出根目录中的 MiT-B2 记录和完整 D7 DS4 对照。
+
+```bash
+python -m unittest test_d7 test_d7_ds test_d7_abc test_d7_ashs -v
+python run_d7_ashs.py --dry-run
+python -u run_d7_ashs.py
+```
+
+默认首次队列应复用两组 DS4，新增 10 组。各组独立从 ImageNet 初始化，训练 50 轮，batch 8，256×256，seed 292，split_seed 1337。缺少完整 DS4 时停止。已完成的变体通过核验后复用，中断的实验按原 Plan B 断点规则恢复。仅按验证 mean Dice 选模、复算，不评估测试集。
+
+| 组别 | S2–S4 训练目标 | CSV 名称 |
+|---|---|---|
+| E0 | 原 DS4 上采样预测与原始二值标注，仅读取历史记录 | d7 |
+| E1 | 原生网格区域占比 Q | d7_e1 |
+| E2 | 0.5 Q + 0.5 G | d7_e2 |
+| E3 | 解剖尺度门控，α = sigmoid((r − 2) / 0.75) | d7_e3 |
+| E4 | 加入网格集中程度，α = sigmoid((r R − 2) / 0.75) | d7_e4 |
+| E5 | E4 加杯盘嵌套校正 | d7_e5 |
+
+- S1 始终使用原二值目标和 BCE + Dice。E1–E5 在增强后的同一标注上生成 32²、16²、8² 的原生目标，辅助损失统一用 BCE + 分母为 Σp² + Σt² 的 Dice。E1 与 E0 同时改变了网格和损失形式，不能单独归因于软标签。
+- Q 是逐图逐结构平均池化结果。等效直径 r = 2√(ΣQ/π)，单位为网格。R = ΣQ² / max(ΣQ, 1e−8) 是前景集中程度的代理量。G 用原标注质心和横纵标准差构造二维高斯，标准差下限 0.5 格，校准至与 Q 等面积，峰值不超过 1。空目标保持零。E3–E5 先生成 αQ + (1−α)G。上述常数为预设初值，未根据验证结果调优。
+- E5 仅在两结构均有标注时固定 OD，将超出 OD 的 OC 质量按剩余盘内空间比例重新分配，在嵌套标注下保持杯面积。缺失的结构不计损失或门控统计。history.json 记录每轮各层各结构的平均 α，E4/E5 另记校正前越界质量占杯质量的比例 s2_oc_excess_fraction 等，分母为双有效且杯非空的图数。
+- 独立运行可用 `python run_d7_ashs.py --datasets g1020 --variants e5`，自动带同库 E0。仅复核对照可用 `--variants e0`。用 `--report-only` 仅复算已完成的所选组。重复参数或无效配置会报错。
+- 新权重写入 `runs/plan_b/six4475/anatodino_b/backbones/d7/ashs_v1/<e1…e5>/intra-<库>/split1337-seed292/`。汇总目录为 `runs/plan_b/six4475/d7_ashs/split1337-seed292/<时间戳>/`。runs.csv 含各组指标、耗时和显存。comparison.csv 比较各变体与 E0，incremental.csv 仅比较已选的相邻组。表中 macro 按所选库等权平均，Dice 差值用百分点，ASSD/HD95 用 256 网格像素，vCDR MAE 用比值。仅选 E0 时只生成 runs.csv。
+
 ### 原始 D7 深监督消融（G1020、ORIGA）
 
 固定 MiT-B2、双卷积解码器、数据划分与完整参数初始化，关闭 ABC。每个实验保留四个预测头的参数，只执行参与损失的头。未启用的头没有梯度，主分割损失仍通过四级解码器反传。每个有效杯盘标签等权计算 BCE + soft Dice，屏蔽缺标。下表给出归一化前的相对权重，最终损失除以该行权重之和。

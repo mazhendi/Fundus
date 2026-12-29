@@ -288,7 +288,9 @@ class AnatoDINO(nn.Module):
         if not self.training:
             return resize(self.heads[0](levels[-1]), size)
         logits = tuple(
-            resize(self.heads[i](levels[-1 - i]), size)
+            self.heads[i](levels[-1 - i])
+            if i and getattr(self, "native_aux", False)
+            else resize(self.heads[i](levels[-1 - i]), size)
             for i in range(self.supervised_heads)
         )
         if return_aux:

@@ -61,6 +61,12 @@ def arguments(argv=None):
         help="Plain D7 only. Supervise S1 through Sn, default ds4 (historical D7).",
     )
     p.add_argument(
+        "--d7-ashs",
+        type=str.lower,
+        choices=("e1", "e2", "e3", "e4", "e5"),
+        help="Native-grid D7 auxiliary targets. Use run_d7_ashs.py to reuse E0.",
+    )
+    p.add_argument(
         "--check-baseline",
         action="store_true",
         help="require matching MiT-B2 split and audit in the same Plan B output root",
@@ -83,6 +89,10 @@ def arguments(argv=None):
         "--dry-run", action="store_true", help="inspect partitions without training"
     )
     a = p.parse_args(argv)
+    if a.d7_ashs and (
+        a.backbone != "d7" or a.d7_ds not in (None, "ds4") or a.size % 32 or a.test
+    ):
+        p.error("--d7-ashs requires plain D7 DS4, size divisible by 32 and no --test")
     if a.d7_ds and a.backbone != "d7":
         p.error("--d7-ds requires plain --backbone d7 with ABC disabled")
     if a.check_baseline and a.model not in ("mit_b2_abc", "anatodino_b"):

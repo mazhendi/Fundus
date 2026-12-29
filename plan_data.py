@@ -309,6 +309,13 @@ def build_plan(a):
                 depth = {"ds1": 1, "ds2": 2, "ds3": 3}[ds]
                 settings["head_weights"] = settings["head_weights"][:depth]
                 out = out / "deep_supervision" / ds
+            if getattr(a, "d7_ashs", None):
+                from d7_ashs import VERSION, protocol
+
+                if ds != "ds4":
+                    raise ValueError("ASHS requires all four D7 heads")
+                settings["adaptation"]["ashs"] = protocol(a.d7_ashs)
+                out = out / VERSION / a.d7_ashs
         elif a.backbone in ("d8", "d9"):
             settings["adaptation"].update(
                 decoder="plain_double_conv_512_256_128_64_32",

@@ -174,8 +174,12 @@ def run_matched(a, jobs, experiment):
         rows.append(validation(job, history, device))
         print("Verified validation:", rows[-1], flush=True)
         write(dest / "runs.csv", rows)
+    if not a.variants:
+        print("Control only. Test not run.", dest / "runs.csv", flush=True)
+        return
     write(dest / "comparison.csv", comparison(rows, a.datasets, a.variants))
     print("Validation only. Test not run.", dest / "comparison.csv", flush=True)
+    return dest, rows
 
 
 if __name__ == "__main__":

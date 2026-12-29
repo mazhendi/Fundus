@@ -90,6 +90,10 @@ def fit(a, device, *, plan=None):
         config["plan"] = plan.settings
         manifest = plan.manifest(a.root)
     settings = plan.settings if plan else {}
+    ashs = settings.get("adaptation", {}).get("ashs")
+    if ashs:
+        from d7_ashs import ashs_loss
+
     net = model_from_plan(settings)
     v2 = settings.get("model") == "anatodino_b"
     track_peak = v2 or (
@@ -187,6 +191,7 @@ def fit(a, device, *, plan=None):
             net.train()
             total = 0.0
             aux_totals = {}
+            gate_stats = {}
             use_aux = settings.get("backbone") == "d7_abc"
             for x, y, *flags in loader:
                 optim.zero_grad(set_to_none=True)
@@ -199,7 +204,12 @@ def fit(a, device, *, plan=None):
                     else:
                         logits = net(x)
                 label_flags = flags[0].to(device) if flags else None
-                objective = training_loss(logits, y, label_flags, head_weights)
+                if ashs:
+                    objective = ashs_loss(
+                        logits, y, label_flags, head_weights, ashs, gate_stats
+                    )
+                else:
+                    objective = training_loss(logits, y, label_flags, head_weights)
                 if use_aux:
                     from d7_abc import auxiliary_losses
 
@@ -230,6 +240,10 @@ def fit(a, device, *, plan=None):
                 "od_dice": od,
                 "mean_dice": (oc + od) / 2,
             }
+            for name, value in gate_stats.items():
+                numerator, count = value.tolist()
+                if count:
+                    row[name] = numerator / count
             for name, value in aux_totals.items():
                 row[name + "_loss"] = value.item() / len(train)
             if plan:

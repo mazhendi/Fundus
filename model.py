@@ -38,6 +38,10 @@ def model_from_plan(settings):
         if not 1 <= depth <= len(net.heads):
             raise ValueError("D7 needs one to four supervised heads")
         net.supervised_heads = depth
+        if "ashs" in settings.get("adaptation", {}):
+            if depth != 4 or settings["modules"] != "none":
+                raise ValueError("ASHS requires plain D7 with all four heads")
+            net.native_aux = True
     return net
 
 
