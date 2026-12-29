@@ -6,6 +6,29 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### 原始 D7 深监督消融（G1020、ORIGA）
+
+固定 MiT-B2、双卷积解码器、数据划分与完整参数初始化，关闭 ABC。每个实验保留四个预测头的参数，只执行参与损失的头。未启用的头没有梯度，主分割损失仍通过四级解码器反传。每个有效杯盘标签等权计算 BCE + soft Dice，屏蔽缺标。下表给出归一化前的相对权重，最终损失除以该行权重之和。
+
+| 组别 | S1 | S2 | S3 | S4 | CSV 模型名 |
+|---|---:|---:|---:|---:|---|
+| DS1 | 8 | — | — | — | d7_ds1 |
+| DS2 | 8 | 4 | — | — | d7_ds2 |
+| DS3 | 8 | 4 | 2 | — | d7_ds3 |
+| DS4 | 8 | 4 | 2 | 1 | d7（历史对照） |
+
+在 Six4475、原始 MiT-B2 协议记录和两库 D7 的 run.json、history.json、best.pt 就位后执行
+
+```bash
+python -m unittest test_d7 test_d7_abc test_d7_ds -v
+python run_d7_ds.py --dry-run
+python -u run_d7_ds.py
+```
+
+- 首次预检应为 2 组 reuse 和 6 组 new。DS4 沿用原 D7 的路径和配置，缺少完整对照会停止。DS1–DS3 从相同 ImageNet 预训练源独立训练，50 轮、batch 8、256×256、seed 292、split_seed 1337。单库固定划分，按最佳验证 mean Dice 选模，推理只用 S1，保留三视图 TTA、OC×OD 和阈值 0.5。队列不评估测试集。
+- 新训练写入 `runs/plan_b/six4475/anatodino_b/backbones/d7/deep_supervision/<ds1|ds2|ds3>/intra-<库>/split1337-seed292/`。重新执行会校验并复用已完成记录，支持从有效断点续训。单项训练可在原始 D7 的 plan_b.py 命令中加入 `--d7-ds ds1`、`ds2` 或 `ds3`。省略该选项与指定 `ds4` 等价。
+- 查看 `runs/plan_b/six4475/d7_ds/split1337-seed292/<时间戳>/`。runs.csv 记录八组最佳及末轮指标、资源和有效标注数。comparison.csv 的 d7_ 前缀列为 DS4 对照，差值按各组减 DS4 计算，含单库和等权宏平均。Dice 用百分点，ASSD 和 HD95 用 256 网格像素，vCDR MAE 用比值。全部完成后可用 `python run_d7_ds.py --report-only` 仅复算验证结果。
+
 ### D7 · BODConv、CSDA、AS-SSM 独立消融
 
 保留 MiT-B2 ImageNet 编码器和四级深监督，S1–S4 在 64、32、16、8 网格预测杯、盘，插值到 256 网格后按 8、4、2、1 加权求均值。推理只用 S1，沿用三视图 TTA、OC×OD 和 0.5 阈值。各层独立参数。每组从相同预训练源开始，各模块在不同组合下保持相同初始权重。D7 的 best.pt 仅用于复算对照验证指标。

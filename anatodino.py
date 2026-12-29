@@ -234,6 +234,7 @@ class AnatoDINO(nn.Module):
     def _init_plain_decoder(self):
         """D7 through D9 share all four decoder blocks and auxiliary heads."""
         widths = (64, 128, 256, 512)
+        self.supervised_heads = len(widths)
         channels = self.spatial.channels
         self.up = nn.ModuleList(
             nn.Conv2d(deep, shallow, 1)
@@ -287,7 +288,8 @@ class AnatoDINO(nn.Module):
         if not self.training:
             return resize(self.heads[0](levels[-1]), size)
         logits = tuple(
-            resize(head(f), size) for head, f in zip(self.heads, reversed(levels))
+            resize(self.heads[i](levels[-1 - i]), size)
+            for i in range(self.supervised_heads)
         )
         if return_aux:
             return logits, {"normals": normals, "scale": scale}

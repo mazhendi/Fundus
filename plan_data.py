@@ -303,6 +303,12 @@ def build_plan(a):
             out = out / VERSION / a.modules
         elif a.backbone == "d7":
             settings["adaptation"]["decoder"] = "plain_double_conv_512_256_128_64"
+            # DS4 intentionally retains the original settings and checkpoint path.
+            ds = getattr(a, "d7_ds", None) or "ds4"
+            if ds != "ds4":
+                depth = {"ds1": 1, "ds2": 2, "ds3": 3}[ds]
+                settings["head_weights"] = settings["head_weights"][:depth]
+                out = out / "deep_supervision" / ds
         elif a.backbone in ("d8", "d9"):
             settings["adaptation"].update(
                 decoder="plain_double_conv_512_256_128_64_32",

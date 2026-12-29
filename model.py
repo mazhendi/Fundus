@@ -28,11 +28,17 @@ def build_model(name="mit_b2", *, modules=None, backbone="d1"):
 
 
 def model_from_plan(settings):
-    return build_model(
+    net = build_model(
         settings.get("model", "mit_b2"),
         modules=settings.get("modules"),
         backbone=settings.get("backbone", "d1"),
     )
+    if settings.get("backbone") == "d7" and "head_weights" in settings:
+        depth = len(settings["head_weights"])
+        if not 1 <= depth <= len(net.heads):
+            raise ValueError("D7 needs one to four supervised heads")
+        net.supervised_heads = depth
+    return net
 
 
 def _encoder_updates(net):

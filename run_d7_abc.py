@@ -62,6 +62,11 @@ def variant_job(control, variant):
 
 
 def prepare(root, out, datasets=DATASETS, variants=DEFAULT):
+    return prepare_matched(root, out, datasets, variants, variant_job)
+
+
+def prepare_matched(root, out, datasets, variants, make_variant):
+    """Require original D7 controls and verify each variant before launching."""
     controls = []
     for ds in datasets:
         control = job_for(root, out, ds, 292, "d7")
@@ -69,7 +74,7 @@ def prepare(root, out, datasets=DATASETS, variants=DEFAULT):
             raise ValueError("Expected Six4475")
         check_baseline(control.args, control.plan)
         controls.append(control)
-    jobs = controls + [variant_job(j, v) for v in variants for j in controls]
+    jobs = controls + [make_variant(j, v) for v in variants for j in controls]
     counts = Counter()
     for job in jobs:
         status, rows = inspect_run(job)
@@ -131,12 +136,17 @@ def main():
     if any(len(set(x)) != len(x) for x in (a.datasets, a.variants)):
         parser.error("Repeated datasets or variants")
     jobs = prepare(a.root, a.out, a.datasets, a.variants)
+    run_matched(a, jobs, "d7_abc")
+
+
+def run_matched(a, jobs, experiment):
+    """Run paired D7 jobs, then reproduce validation metrics from best.pt."""
     if a.dry_run:
         return
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if any(inspect_run(j)[0] != "reuse" for j in jobs):
         if a.report_only:
-            parser.error("Missing completed variants, --report-only cannot train")
+            raise ValueError("Missing completed variants, --report-only cannot train")
         if device != "cuda":
             raise RuntimeError("Training requires CUDA")
         net = model_from_plan(jobs[-1].plan.settings)
@@ -145,7 +155,7 @@ def main():
     dest = (
         a.out
         / "six4475"
-        / "d7_abc"
+        / experiment
         / "split1337-seed292"
         / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     )

@@ -55,6 +55,12 @@ def arguments(argv=None):
         help="D1 uses AnatoDINO modules (default abc), D6 uses MDC/RCA/NSSM, d7_abc uses BODConv/CSDA/AS-SSM.",
     )
     p.add_argument(
+        "--d7-ds",
+        type=str.lower,
+        choices=("ds1", "ds2", "ds3", "ds4"),
+        help="Plain D7 only. Supervise S1 through Sn, default ds4 (historical D7).",
+    )
+    p.add_argument(
         "--check-baseline",
         action="store_true",
         help="require matching MiT-B2 split and audit in the same Plan B output root",
@@ -77,6 +83,8 @@ def arguments(argv=None):
         "--dry-run", action="store_true", help="inspect partitions without training"
     )
     a = p.parse_args(argv)
+    if a.d7_ds and a.backbone != "d7":
+        p.error("--d7-ds requires plain --backbone d7 with ABC disabled")
     if a.check_baseline and a.model not in ("mit_b2_abc", "anatodino_b"):
         p.error("--check-baseline is for mit_b2_abc or anatodino_b")
     if a.model != "anatodino_b" and a.modules is not None:
