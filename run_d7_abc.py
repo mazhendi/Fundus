@@ -58,7 +58,7 @@ def prepare(root, out, datasets=DATASETS, variants=DEFAULT):
     return prepare_matched(root, out, datasets, variants, variant_job)
 
 
-def prepare_matched(root, out, datasets, variants, make_variant):
+def prepare_matched(root, out, datasets, variants, make_variant, *, reuse_only=()):
     """Require original D7 controls and verify each variant before launching."""
     controls = []
     for ds in datasets:
@@ -73,8 +73,10 @@ def prepare_matched(root, out, datasets, variants, make_variant):
         status, rows = inspect_run(job)
         if status == "reuse":
             checkpoint(job, rows)
-        elif job.code == "d7":
-            raise ValueError(f"Missing completed D7 control: {job.plan.directory}")
+        elif job.code == "d7" or job.code in reuse_only:
+            raise ValueError(
+                f"Missing completed {job.code.upper()} control: {job.plan.directory}"
+            )
         counts[status] += 1
         p = job.plan
         print(
@@ -84,8 +86,9 @@ def prepare_matched(root, out, datasets, variants, make_variant):
     return jobs
 
 
-def comparison(rows, datasets, variants):
-    models = ["d7", *("d7_" + v for v in variants)]
+def comparison(rows, datasets, variants, *, reference="d7", include_iou=False):
+    models = [reference, *("d7_" + v for v in variants)]
+    percentages = (*METRICS, "oc_iou", "od_iou") if include_iou else METRICS
     index = {(r["dataset"], r["model"]): r for r in rows}
     if len(rows) != len(index) or set(index) != {
         (d, m) for d in datasets for m in models
@@ -101,14 +104,16 @@ def comparison(rows, datasets, variants):
 
         for model in models[1:]:
             row = {"dataset": ds, "model": model}
-            for metric in (*METRICS, *EXTRA):
-                val, base = average(model, metric), average("d7", metric)
-                row["d7_" + metric] = base
+            for metric in (*percentages, *EXTRA):
+                val, base = average(model, metric), average(reference, metric)
+                row[reference + "_" + metric] = base
                 row[metric] = val
-                dice = metric in METRICS
-                key = "delta_" + metric + ("_pp" if dice else "")
+                percentage = metric in percentages
+                key = "delta_" + metric + ("_pp" if percentage else "")
                 row[key] = (
-                    None if None in (val, base) else (val - base) * (100 if dice else 1)
+                    None
+                    if None in (val, base)
+                    else (val - base) * (100 if percentage else 1)
                 )
             output.append(row)
     return output
@@ -138,7 +143,7 @@ def run_cli(description, experiment, prepare_jobs, prefix=""):
     run_matched(a, jobs, experiment)
 
 
-def run_matched(a, jobs, experiment):
+def run_matched(a, jobs, experiment, *, reuse_only=(), include_iou=False):
     """Run paired D7 jobs, then reproduce validation metrics from best.pt."""
     if a.dry_run:
         return
@@ -164,7 +169,7 @@ def run_matched(a, jobs, experiment):
     for job in jobs:
         status, history = inspect_run(job)
         if status != "reuse":
-            if job.code == "d7" or a.report_only:
+            if job.code == "d7" or job.code in reuse_only or a.report_only:
                 raise RuntimeError(f"Missing record: {job.label}")
             launch(job, status, dest)
             status, history = inspect_run(job)
@@ -176,7 +181,10 @@ def run_matched(a, jobs, experiment):
     if not a.variants:
         print("Control only. Test not run.", dest / "runs.csv", flush=True)
         return
-    write(dest / "comparison.csv", comparison(rows, a.datasets, a.variants))
+    write(
+        dest / "comparison.csv",
+        comparison(rows, a.datasets, a.variants, include_iou=include_iou),
+    )
     print("Validation only. Test not run.", dest / "comparison.csv", flush=True)
     return dest, rows
 

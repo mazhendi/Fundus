@@ -43,6 +43,7 @@ class ASIM(nn.Module):
 
     def __init__(self, channels):
         super().__init__()
+        self.outer_residual = True
         width = channels // 4
         self.reduce = nn.Conv2d(channels, width, 1, bias=False)
         self.low = nn.Conv2d(width, width, 1)
@@ -72,7 +73,8 @@ class ASIM(nn.Module):
             # phase) and avoids angle/division at zero-magnitude bins.
             filtered = spectrum * self.spectral_gain(spectrum.abs(), z.shape[-1])
             y = torch.fft.irfft2(filtered, s=z.shape[-2:], norm="ortho")
-        return x + self.expand(y.to(z.dtype))
+        transformed = self.expand(y.to(z.dtype))
+        return x + transformed if self.outer_residual else transformed
 
 
 class AdaptiveUpsample(nn.Module):

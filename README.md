@@ -6,6 +6,24 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 ABC v3 · 去掉 A 外层残差，门控融合两种上采样
+
+- A 在 F1–F3 跳连上直接输出 ASIM 频域处理及投影结果，不再加回输入。内部频带交互与 V2 相同。
+- B 在三个解码层分别计算原始 D7 双线性路径和 V2 局部注意力路径。两路共用投影，拼接后经 1×1 卷积和 sigmoid 得到逐位置、跨通道共享的自适应权重 g，输出为 (1−g) × 双线性结果 + g × 注意力结果。各层独立学习，g 初始为 0.10。三个门共增加 899 个参数。
+- C 直接沿用 V2 的 AMSP。完整 ABC 有 27,229,807 个参数。四级监督、数据划分、训练与验证协议沿用 D7。
+
+在已经完成 V2 消融的工作区运行以下命令。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_d7_abc_v3 -v
+python run_d7_abc_v3.py --dry-run
+python -u run_d7_abc_v3.py
+```
+
+默认仅跑 G1020 和 ORIGA，首次应复用 12 组（每库 D7 和 V2 的 A、B、AB、ABC、C），新训 8 组（每库 V3 的 A、B、AB、ABC）。历史对照缺失或核验失败时停止，不补训历史模型。可用 `--variants a b ab abc ac bc` 扩展，或用 `--report-only` 复核已完成的实验。仅评估验证集。
+
+汇总目录为 `runs/plan_b/six4475/d7_abc_v3/split1337-seed292/<时间戳>/`。`runs.csv` 记录各组指标，`comparison.csv` 对比原始 D7，`vs_v2.csv` 对比同组合 V2。OC、OD 分别按有效标注逐图计算 Dice 和 IoU，差值以百分点报告。用 A 与 A、B 与 B 的跨版本差值分别检验单项改动，AB 和 ABC 的跨版本对照同时改变了两项。
+
 ### D7 ABC v2 · 3 条频域跳连、3 次自适应上采样、1 个多尺度瓶颈
 
 使用原始 D7 DS4 作为同库对照。保留 ImageNet MiT-B2、D3–D1 的拼接与双卷积，以及 S1–S4 四个杯盘预测头。训练时各头插值到 256×256，按 8/4/2/1 加权平均缺标屏蔽的 BCE + Dice。推理仍只用 S1，三视图 TTA、OC×OD、阈值 0.5。关闭旧版 BODConv、CSDA、AS-SSM、几何辅助损失和 ASHS。

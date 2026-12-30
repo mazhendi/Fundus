@@ -136,7 +136,18 @@ def validation(job, rows, device):
         raise ValueError(f"Validation Dice do not reproduce {job.label}")
     return {
         **result(job, rows),
-        **{k: scores[k] for k in ("n", "oc_valid", "od_valid", "vcdr_valid", *EXTRA)},
+        **{
+            k: scores[k]
+            for k in (
+                "n",
+                "oc_valid",
+                "od_valid",
+                "vcdr_valid",
+                "oc_iou",
+                "od_iou",
+                *EXTRA,
+            )
+        },
     }
 
 
