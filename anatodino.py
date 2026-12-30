@@ -9,7 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
-BACKBONES = (*SCREENS, "d6", "d7", "d8", "d9", "d7_abc")
+BACKBONES = (*SCREENS, "d6", "d7", "d8", "d9", "d7_abc", "d7_abc_v2")
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
 
 
@@ -148,7 +148,7 @@ class AnatoDINO(nn.Module):
     def __init__(self, modules="abc", backbone="d1"):
         super().__init__()
         if backbone not in ("d1", *BACKBONES) or (
-            backbone not in ("d1", "d6", "d7_abc") and modules != "none"
+            backbone not in ("d1", "d6", "d7_abc", "d7_abc_v2") and modules != "none"
         ):
             raise ValueError(
                 "Expected D1/D6 or a D2-D5/D7-D9 control with modules=none"
@@ -156,15 +156,19 @@ class AnatoDINO(nn.Module):
         self.backbone = backbone
         if modules not in VARIANTS:
             raise ValueError(f"Unknown module combination: {modules}")
-        if backbone in ("d6", "d7", "d8", "d9", "d7_abc"):
+        if backbone in ("d6", "d7", "d8", "d9", "d7_abc", "d7_abc_v2"):
             from spatial_backbones import MiTSpatial
 
             self.encoder = None
             self.spatial = MiTSpatial()
-            if backbone in ("d7", "d8", "d9", "d7_abc"):
+            if backbone in ("d7", "d8", "d9", "d7_abc", "d7_abc_v2"):
                 self._init_plain_decoder()
                 if backbone == "d7_abc":
                     from d7_abc import install
+
+                    install(self, modules)
+                elif backbone == "d7_abc_v2":
+                    from d7_abc_v2 import install
 
                     install(self, modules)
                 return
@@ -274,7 +278,13 @@ class AnatoDINO(nn.Module):
             if hasattr(self, "bod"):
                 skip, field = self.bod[i](skip)
                 normals.append(field)
-            up = self.up[i](resize(d, skip.shape[-2:]))
+            if hasattr(self, "asim"):
+                skip = self.asim[i](skip)
+            if hasattr(self, "reassembly"):
+                # D7's existing pointwise projection supplies the coarse values.
+                up = self.reassembly[i](skip, d, self.up[i](d))
+            else:
+                up = self.up[i](resize(d, skip.shape[-2:]))
             d = self.decoders[i](torch.cat((skip, up), dim=1))
             levels.append(d)
         size = x.shape[-2:]
@@ -335,7 +345,7 @@ class AnatoDINO(nn.Module):
         return features
 
     def forward(self, x, *, return_aux=False):
-        if self.backbone in ("d7", "d8", "d9", "d7_abc"):
+        if self.backbone in ("d7", "d8", "d9", "d7_abc", "d7_abc_v2"):
             return self._forward_plain_decoder(x, return_aux)
         size = x.shape[-2:]
         tokens = [None] * 4

@@ -6,6 +6,30 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 ABC v2 · 3 条频域跳连、3 次自适应上采样、1 个多尺度瓶颈
+
+使用原始 D7 DS4 作为同库对照。保留 ImageNet MiT-B2、D3–D1 的拼接与双卷积，以及 S1–S4 四个杯盘预测头。训练时各头插值到 256×256，按 8/4/2/1 加权平均缺标屏蔽的 BCE + Dice。推理仍只用 S1，三视图 TTA、OC×OD、阈值 0.5。关闭旧版 BODConv、CSDA、AS-SSM、几何辅助损失和 ASHS。
+
+| 开关 | 位置和计算 | 关闭时 |
+| --- | --- | --- |
+| A · ASIM ×3 | 仅处理 F1–F3 跳连，1×1 降至四分之一通道。FP32 实数 FFT，按半径以 0.25 周期/格为中心、0.05 为过渡参数做互补软分频。两带分别从对数幅度学习非负增益，再以对方的门控加权。保留原相位，逆 FFT、1×1 投影并加回输入 | 原始跳连 |
+| B · 自适应上采样 ×3 | D4→D3、D3→D2、D2→D1。当前跳连生成 Q，深层特征生成 K，原 D7 的 1×1 投影生成 V。每个细网格位置对父格周围 3×3 邻域做 32 维缩放点积注意力，复制填充，重组 V 后与该跳连拼接 | 双线性上采样后投影 |
+| C · AMSP ×1 | F4→D4，替换原瓶颈双卷积。降至 128 通道，局部 3×3 深度卷积与 4²、2²、1² 池化投影并行。对齐至 8² 后拼接，逐位置 softmax 加权四条路径，投影并加回 F4 | 原始瓶颈双卷积 |
+
+各层独立参数，同种子下各组合的共享权重初始化一致。启用 C 同时改变了瓶颈结构和参数量，解读消融时应同时比较容量。完整 ABC 为 27,228,908 个参数，原始 D7 为 31,563,016 个。
+
+在已有 Six4475、D0 协议记录和两库原始 D7 DS4 的 run.json、history.json、best.pt 就位后运行
+
+```bash
+python -m unittest test_d7 test_d7_abc test_d7_ds test_d7_ashs test_d7_abc_v2 -v
+python run_d7_abc_v2.py --dry-run
+python -u run_d7_abc_v2.py
+```
+
+- 默认 G1020（714/153/153）、ORIGA（455/97/98），每库复用一个历史 D7，对 A、B、C、ABC 分别从同源 ImageNet 权重独立训练。首次预检应为 2 组 reuse 和 8 组 new。固定 50 轮、256×256、batch 8、seed 292、split_seed 1337。仅按验证 mean Dice 选模和复算，不评估测试集。对照缺失或协议不符时停止。
+- 单独运行可加 `--datasets g1020 --variants a`，补两两组合用 `--variants ab ac bc`。全部完成后用 `--variants a b c ab ac bc abc --report-only` 仅汇总。重跑同一队列复用已完成的匹配记录，按原框架从有效断点续训。单组 Plan B 对应 `--model anatodino_b --backbone d7_abc_v2 --modules abc`，指定 `--modules none` 回到原 D7。旧版入口 `run_d7_abc.py` 保留。
+- 新变体写入 `runs/plan_b/six4475/anatodino_b/backbones/d7_abc_v2/asim_up_amsp_v1/<组合>/`。验证汇总和逐组日志在 `runs/plan_b/six4475/d7_abc_v2/split1337-seed292/<时间戳>/`。runs.csv 记录单次指标、参数、耗时与显存，comparison.csv 给出单库与等权宏平均的 d7_v2_<组合> 减 d7，Dice 差为百分点，ASSD、HD95 为 256 网格像素，vCDR MAE 为比值。
+
 ### D7 ASHS 分层监督消融（G1020、ORIGA）
 
 沿用原始 D7 的 MiT-B2、U 形解码器、四个预测头和 8/4/2/1 归一化损失权重。ABC 关闭，推理仍只用 S1，三视图 TTA、OC×OD 和 0.5 阈值保持不变。ASHS 不增加参数。使用原 Six4475、同一输出根目录中的 MiT-B2 记录和完整 D7 DS4 对照。

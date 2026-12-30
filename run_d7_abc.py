@@ -21,20 +21,26 @@ from run_six_d6 import checkpoint
 DEFAULT = ("a", "b", "c", "abc")
 
 
-def variant_job(control, variant):
+def variant_job(control, variant, *, backbone="d7_abc", describe=adaptation, prefix=""):
+    ref = control.plan
+    if (
+        ref.settings["backbone"] != "d7"
+        or ref.settings["modules"] != "none"
+        or ref.settings["head_weights"] != [8, 4, 2, 1]
+    ):
+        raise ValueError("Expected original D7 DS4 control")
     if variant not in VARIANTS[1:] or control.code != "d7":
         raise ValueError("Expected D7 control and nonempty variant")
     opts = control.opts.copy()
-    opts[opts.index("--backbone") + 1] = "d7_abc"
+    opts[opts.index("--backbone") + 1] = backbone
     opts[opts.index("--modules") + 1] = variant
     a = arguments(opts)
     p = build_plan(a)
-    ref = control.plan
     expected = dict(
         ref.settings,
-        backbone="d7_abc",
+        backbone=backbone,
         modules=variant,
-        adaptation={**ref.settings["adaptation"], **adaptation(variant)},
+        adaptation={**ref.settings["adaptation"], **describe(variant)},
     )
     if (
         p.settings != expected
@@ -42,23 +48,10 @@ def variant_job(control, variant):
         or p.validity != ref.validity
         or p.directory == ref.directory
         or a.test
-        or any(
-            getattr(a, k) != getattr(control.args, k)
-            for k in (
-                "seed",
-                "batch",
-                "lr",
-                "amp",
-                "size",
-                "eval_size",
-                "weights",
-                "cache",
-                "sampler",
-            )
-        )
+        or vars(a) != dict(vars(control.args), backbone=backbone, modules=variant)
     ):
         raise ValueError(f"Unmatched D7 protocol for {a.dataset}/{variant}")
-    return Job("d7_" + variant, opts, a, p)
+    return Job("d7_" + prefix + variant, opts, a, p)
 
 
 def prepare(root, out, datasets=DATASETS, variants=DEFAULT):
@@ -122,7 +115,11 @@ def comparison(rows, datasets, variants):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    run_cli(__doc__, "d7_abc", prepare)
+
+
+def run_cli(description, experiment, prepare_jobs, prefix=""):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--root", type=Path, default=Path("datasets/Six4475"))
     parser.add_argument("--out", type=Path, default=Path("runs/plan_b"))
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=DATASETS)
@@ -135,8 +132,10 @@ def main():
     a = parser.parse_args()
     if any(len(set(x)) != len(x) for x in (a.datasets, a.variants)):
         parser.error("Repeated datasets or variants")
-    jobs = prepare(a.root, a.out, a.datasets, a.variants)
-    run_matched(a, jobs, "d7_abc")
+    jobs = prepare_jobs(a.root, a.out, a.datasets, a.variants)
+    # Report labels include the architecture family, CLI switches do not.
+    a.variants = [prefix + v for v in a.variants]
+    run_matched(a, jobs, experiment)
 
 
 def run_matched(a, jobs, experiment):
