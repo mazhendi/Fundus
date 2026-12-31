@@ -46,7 +46,7 @@ def arguments(argv=None):
         "--backbone",
         type=str.lower,
         choices=BACKBONES,
-        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4",
+        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5",
     )
     p.add_argument(
         "--modules",
@@ -55,7 +55,8 @@ def arguments(argv=None):
         help="D1 uses AnatoDINO modules (default abc), D6 uses MDC/RCA/NSSM, d7_abc uses BODConv/CSDA/AS-SSM, "
         "d7_abc_v2 uses ASIM / adaptive upsampling / AMSP, "
         "d7_abc_v3 removes the ASIM residual and blends the two upsampling paths. "
-        "d7_abc_v4 uses residual-free ASIM and raw encoder queries without blending.",
+        "d7_abc_v4 uses residual-free ASIM and raw encoder queries without blending. "
+        "d7_abc_v5 spatially gates the V2 ASIM residual only.",
     )
     p.add_argument(
         "--d7-ds",
@@ -114,6 +115,8 @@ def arguments(argv=None):
         a.modules = a.modules or ("abc" if a.backbone in D7_VARIANTS else "none")
         if a.backbone in D7_VARIANTS and a.modules == "none":
             a.backbone = "d7"
+        elif a.backbone == "d7_abc_v5" and "a" not in a.modules:
+            a.backbone = "d7_abc_v2"
         elif a.backbone == "d7_abc_v4" and a.modules not in ("ab", "abc"):
             # The new routing only changes variants containing BOTH A and B.
             a.backbone = "d7_abc_v3" if "a" in a.modules else "d7_abc_v2"

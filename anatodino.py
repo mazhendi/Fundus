@@ -9,7 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
-D7_VARIANTS = ("d7_abc", "d7_abc_v2", "d7_abc_v3", "d7_abc_v4")
+D7_VARIANTS = ("d7_abc", "d7_abc_v2", "d7_abc_v3", "d7_abc_v4", "d7_abc_v5")
 PLAIN_DECODERS = ("d7", "d8", "d9", *D7_VARIANTS)
 BACKBONES = (*SCREENS, "d6", *PLAIN_DECODERS)
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
@@ -175,6 +175,10 @@ class AnatoDINO(nn.Module):
                     install(self, modules)
                 elif backbone == "d7_abc_v3":
                     from d7_abc_v3 import install
+
+                    install(self, modules)
+                elif backbone == "d7_abc_v5":
+                    from d7_abc_v5 import install
 
                     install(self, modules)
                 elif backbone == "d7_abc_v4":

@@ -6,6 +6,27 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 V5 六库 ABC 初筛
+
+仅改变 V2 的 A。三条跳连各自从原始特征 X 计算 G = 2 × sigmoid(Conv1×1(GELU(DWConv3×3(X))))，每个空间位置共享一个跨通道的增益。末层权重和偏置初始化为零，令 G = 1。输出 X + G × F_freq(X) 保留 V2 频域支路和外层残差，同时供解码器拼接和 V2 局部上采样的 Query 使用。B 和 C 的实现与初始化沿用 V2。V5 ABC 共 27,234,543 个参数。
+
+在已完成六库 V2 完整消融的环境中执行以下命令。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_d7_abc_v3 test_d7_abc_v4 test_six_d7_v2 test_d7_abc_v5 -v
+python run_six_d7_v5.py --dry-run
+python -u run_six_d7_v5.py
+```
+
+首次预期 48 组 reuse、6 组 new。必须保留六库 D0 的 run.json 及 D7 和 V2 的全部历史记录和 best.pt。脚本只读复核每库 D7、V2 A/B/C/AB/AC/BC/ABC。缺失或不匹配的历史对照会阻止训练。每库仅新增 V5 ABC，参数沿用 DS4、50 轮、batch 8、256×256、训练种子 292、划分种子 1337。按原始验证 mean Dice 选择单个最佳检查点，统一复算验证指标，不评估测试集。中断后重复相同命令可复用完整记录并按原框架恢复有效断点，全部完成后可用 `--report-only` 只生成报告。
+
+权重位于 `runs/plan_b/six4475/anatodino_b/backbones/d7_abc_v5/asim_spatial_gain_amsp_v1/abc/` 下。汇总保存至 `runs/plan_b/six4475/d7_abc_v5_six/split1337-seed292/<时间戳>/`。
+
+- `runs.csv` 保存 54 组运行记录，`comparison.csv` 沿用相对 D7 的完整指标。
+- `four_metrics.csv` 列出九个模型在各库和六库等权宏平均的 OC Dice、OC IoU、OD Dice、OD IoU，数值范围 0–1。
+- `vs_best.csv` 对每个指标列出 V5 排名、历史最佳模型及相对历史最佳、D7、V2 ABC 的百分点差值。宏平均先逐模型求六库均值再排名。
+- `wins.csv` 分开统计四项独占第一与含并列第一的达标情况。按原始精度比较，绝对差不超过 1e−12 视为并列，六库宏平均单列。历史 A、AB、AC、ABC 仍是 V2，此表仅用于跨版本筛选。
+
 ### D7 V2 六库完整消融
 
 每库在固定单次划分上独立运行 D7、A、B、C、AB、AC、BC、ABC。使用 V2 原始 ASIM、局部注意力上采样、AMSP，沿用四级深监督、50 轮、batch 8、256×256、训练种子 292、划分种子 1337。需要六库 D0 的 run.json，以及 G1020、ORIGA 共 16 组已完成的 D7 和 V2 消融记录与最佳权重。历史两库只读。核验协议与清单后依次补齐 RIM、Drishti、REFUGE、Chákṣu 的 32 组，按验证 mean Dice 选模，不评估测试集。
