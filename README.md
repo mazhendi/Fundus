@@ -6,6 +6,22 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 V2 六库完整消融
+
+每库在固定单次划分上独立运行 D7、A、B、C、AB、AC、BC、ABC。使用 V2 原始 ASIM、局部注意力上采样、AMSP，沿用四级深监督、50 轮、batch 8、256×256、训练种子 292、划分种子 1337。需要六库 D0 的 run.json，以及 G1020、ORIGA 共 16 组已完成的 D7 和 V2 消融记录与最佳权重。历史两库只读。核验协议与清单后依次补齐 RIM、Drishti、REFUGE、Chákṣu 的 32 组，按验证 mean Dice 选模，不评估测试集。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_six_d7_v2 -v
+python run_six_d7_v2.py --dry-run
+python -u run_six_d7_v2.py
+```
+
+首次预期 16 组 reuse、32 组 new。中断后重新运行相同命令，程序会复用已完成的组，并对有有效断点的未完成组调用原训练框架续训。全部完成后可用 `--report-only` 重新汇总。各实验权重沿用 D7 和 V2 的路径。汇总目录为 `runs/plan_b/six4475/d7_abc_v2_six/split1337-seed292/<时间戳>/`。
+
+- `runs.csv` 每复核一组即更新，含逐组时间、显存、最佳轮及有效标注数。
+- `ablation.csv` 含各库完整八行和宏平均，分别报告原两库、追加四库及全部六库。各库等权，OC 和 OD 仅统计各自标签有效的图像。
+- `comparison.csv` 报告各组合减 D7。`marginal.csv` 报告 ABC 减 BC、AC、AB。两表中的 macro 均为六库等权平均。Dice 和 IoU 差值以百分点计，边界距离以 256 网格像素计。
+
 ### D7 ABC v4 · 用原始编码器特征生成 Query
 
 在三个解码层分别将原始 MiT 特征 Fi 送入两条路径。V3 的 A 生成无外层残差的频域跳连，V2 的 B 直接用 Fi 投影出 Query，仍从深层解码特征生成 Key 和 Value，执行 3×3 局部注意力上采样。两路结果按通道拼接后进入原 D7 双卷积。B 不使用 V3 的双线性融合门控。AB 使用原 D7 瓶颈，ABC 使用 V2 的 AMSP。保留四级深监督（8/4/2/1）、原始训练协议和分结构缺标屏蔽。
