@@ -6,6 +6,24 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 ABC v4 · 用原始编码器特征生成 Query
+
+在三个解码层分别将原始 MiT 特征 Fi 送入两条路径。V3 的 A 生成无外层残差的频域跳连，V2 的 B 直接用 Fi 投影出 Query，仍从深层解码特征生成 Key 和 Value，执行 3×3 局部注意力上采样。两路结果按通道拼接后进入原 D7 双卷积。B 不使用 V3 的双线性融合门控。AB 使用原 D7 瓶颈，ABC 使用 V2 的 AMSP。保留四级深监督（8/4/2/1）、原始训练协议和分结构缺标屏蔽。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_d7_abc_v3 test_d7_abc_v4 -v
+python run_d7_abc_v4.py --dry-run
+python -u run_d7_abc_v4.py
+```
+
+默认只运行 G1020 和 ORIGA，每库复用 D7、V3 A、V2 B、V2 C、V2 AB/ABC、V3 AB/ABC，首次共 16 组 reuse、4 组 new。历史对照缺失或协议不符时停止，绝不自动补训对照。新训练仅包含 V4 AB（31,700,840 参数）和 ABC（27,228,908 参数），分别写入 `runs/plan_b/six4475/anatodino_b/backbones/d7_abc_v4/asim_no_residual_raw_query_amsp_v1/{ab,abc}/`。仅验证，使用 `--report-only` 可在所有实验完成后重新汇总。
+
+汇总目录为 `runs/plan_b/six4475/d7_abc_v4/split1337-seed292/<时间戳>/`。
+
+- `runs.csv` 记录各组验证指标。`comparison.csv` 以原始 D7 为对照，分别给出单库和等权宏平均结果。
+- `contrasts.csv` 以 model 减 reference 计算差值。比较 V4 与 V2/V3 同组合、V4 AB 与 V3 A 或 V2 B，以及 V4 ABC 与 V4 AB。Dice 和 IoU 差值单位为百分点，ASSD 和 HD95 为 256 网格像素。
+- ABC 与 AB 可观察加入 C 的效果。跨版本比较还涉及 A 的残差或 B 的门控变化，不能单独归因于 Query 来源。
+
 ### D7 ABC v3 · 去掉 A 外层残差，门控融合两种上采样
 
 - A 在 F1–F3 跳连上直接输出 ASIM 频域处理及投影结果，不再加回输入。内部频带交互与 V2 相同。

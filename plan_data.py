@@ -12,6 +12,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from anatodino import D7_VARIANTS, PLAIN_DECODERS
 from fundus_data import pairs
 from prepare_six import full_audit
 
@@ -278,7 +279,7 @@ def build_plan(a):
             out = out / "random"
     elif getattr(a, "model", "mit_b2") == "anatodino_b" and getattr(
         a, "backbone", None
-    ) in ("d6", "d7", "d8", "d9", "d7_abc", "d7_abc_v2", "d7_abc_v3"):
+    ) in ("d6", *PLAIN_DECODERS):
         if a.weights != "imagenet":
             raise ValueError("D6/D7/D8/D9 require MiT-B2 ImageNet")
         if a.backbone in ("d7", "d8", "d9") and a.modules != "none":
@@ -296,8 +297,10 @@ def build_plan(a):
             },
         )
         out = out / a.model / "backbones" / a.backbone
-        if a.backbone in ("d7_abc", "d7_abc_v2", "d7_abc_v3"):
-            if a.backbone == "d7_abc_v3":
+        if a.backbone in D7_VARIANTS:
+            if a.backbone == "d7_abc_v4":
+                from d7_abc_v4 import VERSION, adaptation
+            elif a.backbone == "d7_abc_v3":
                 from d7_abc_v3 import VERSION, adaptation
             elif a.backbone == "d7_abc_v2":
                 from d7_abc_v2 import VERSION, adaptation

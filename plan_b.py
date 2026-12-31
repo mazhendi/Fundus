@@ -7,7 +7,7 @@ from time import perf_counter
 
 import torch
 
-from anatodino import BACKBONES, VARIANTS
+from anatodino import BACKBONES, D7_VARIANTS, PLAIN_DECODERS, VARIANTS
 from evaluate import evaluate
 from plan_data import DATASETS, build_plan
 from train import fit
@@ -46,7 +46,7 @@ def arguments(argv=None):
         "--backbone",
         type=str.lower,
         choices=BACKBONES,
-        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3",
+        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4",
     )
     p.add_argument(
         "--modules",
@@ -54,7 +54,8 @@ def arguments(argv=None):
         choices=VARIANTS,
         help="D1 uses AnatoDINO modules (default abc), D6 uses MDC/RCA/NSSM, d7_abc uses BODConv/CSDA/AS-SSM, "
         "d7_abc_v2 uses ASIM / adaptive upsampling / AMSP, "
-        "d7_abc_v3 removes the ASIM residual and blends the two upsampling paths.",
+        "d7_abc_v3 removes the ASIM residual and blends the two upsampling paths. "
+        "d7_abc_v4 uses residual-free ASIM and raw encoder queries without blending.",
     )
     p.add_argument(
         "--d7-ds",
@@ -103,23 +104,23 @@ def arguments(argv=None):
         p.error("--modules requires --model anatodino_b")
     if a.backbone is not None:
         if a.model != "anatodino_b" or (
-            a.backbone not in ("d6", "d7_abc", "d7_abc_v2", "d7_abc_v3")
-            and a.modules not in (None, "none")
+            a.backbone not in ("d6", *D7_VARIANTS) and a.modules not in (None, "none")
         ):
             p.error(
                 "--backbone requires --model anatodino_b, D6 and D7 ABC variants accept modules here"
             )
         if a.weights == "random":
             p.error("D2-D9 require pretrained weights")
-        a.modules = a.modules or (
-            "abc" if a.backbone in ("d7_abc", "d7_abc_v2", "d7_abc_v3") else "none"
-        )
-        if a.backbone in ("d7_abc", "d7_abc_v2", "d7_abc_v3") and a.modules == "none":
+        a.modules = a.modules or ("abc" if a.backbone in D7_VARIANTS else "none")
+        if a.backbone in D7_VARIANTS and a.modules == "none":
             a.backbone = "d7"
+        elif a.backbone == "d7_abc_v4" and a.modules not in ("ab", "abc"):
+            # The new routing only changes variants containing BOTH A and B.
+            a.backbone = "d7_abc_v3" if "a" in a.modules else "d7_abc_v2"
         elif a.backbone == "d7_abc_v3" and a.modules == "c":
             # No A or B changes here. Keep the existing C-only run and metadata.
             a.backbone = "d7_abc_v2"
-    if a.backbone in ("d6", "d7", "d8", "d9", "d7_abc", "d7_abc_v2", "d7_abc_v3"):
+    if a.backbone in ("d6", *PLAIN_DECODERS):
         if a.weights not in (None, "imagenet"):
             p.error("D6/D7/D8/D9 require ImageNet MiT-B2 only")
         a.weights = "imagenet"

@@ -5,14 +5,10 @@ from torch import nn
 
 def build_model(name="mit_b2", *, modules=None, backbone="d1"):
     if name == "anatodino_b":
-        from anatodino import AnatoDINO
+        from anatodino import D7_VARIANTS, AnatoDINO
 
         if modules is None:
-            modules = (
-                "abc"
-                if backbone in ("d1", "d7_abc", "d7_abc_v2", "d7_abc_v3")
-                else "none"
-            )
+            modules = "abc" if backbone in ("d1", *D7_VARIANTS) else "none"
         return AnatoDINO(modules, backbone)
     if backbone != "d1":
         raise ValueError("Backbone selection requires anatodino_b")
