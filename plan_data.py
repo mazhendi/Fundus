@@ -298,7 +298,9 @@ def build_plan(a):
         )
         out = out / a.model / "backbones" / a.backbone
         if a.backbone in D7_VARIANTS:
-            if a.backbone == "d7_abc_v5":
+            if a.backbone == "d7_abc_v6":
+                from d7_abc_v6 import VERSION, adaptation
+            elif a.backbone == "d7_abc_v5":
                 from d7_abc_v5 import VERSION, adaptation
             elif a.backbone == "d7_abc_v4":
                 from d7_abc_v4 import VERSION, adaptation

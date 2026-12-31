@@ -9,7 +9,7 @@ from torch import nn
 from dino_b14 import DinoB14
 
 SCREENS = ("d2", "d3", "d4", "d5")
-D7_VARIANTS = ("d7_abc", "d7_abc_v2", "d7_abc_v3", "d7_abc_v4", "d7_abc_v5")
+D7_VARIANTS = ("d7_abc", "d7_abc_v2", "d7_abc_v3", "d7_abc_v4", "d7_abc_v5", "d7_abc_v6")
 PLAIN_DECODERS = ("d7", "d8", "d9", *D7_VARIANTS)
 BACKBONES = (*SCREENS, "d6", *PLAIN_DECODERS)
 VARIANTS = ("none", "a", "b", "c", "ab", "ac", "bc", "abc")
@@ -177,6 +177,10 @@ class AnatoDINO(nn.Module):
                     from d7_abc_v3 import install
 
                     install(self, modules)
+                elif backbone == "d7_abc_v6":
+                    from d7_abc_v6 import install
+
+                    install(self, modules)
                 elif backbone == "d7_abc_v5":
                     from d7_abc_v5 import install
 
@@ -296,8 +300,9 @@ class AnatoDINO(nn.Module):
                 skip = self.asim[i](skip)
             if hasattr(self, "reassembly"):
                 # D7's existing pointwise projection supplies the coarse values.
-                # V4 keeps localization independent of the spectral skip.
-                query_input = features[i] if self.backbone == "d7_abc_v4" else skip
+                # In V4 and V6, localization uses the raw encoder feature.
+                raw_query = self.backbone in ("d7_abc_v4", "d7_abc_v6")
+                query_input = features[i] if raw_query else skip
                 up = self.reassembly[i](query_input, d, self.up[i](d))
                 if hasattr(self, "blend"):
                     # Same D7 projection on both paths. Match the original order
@@ -306,7 +311,12 @@ class AnatoDINO(nn.Module):
                     up = self.blend[i](bilinear, up)
             else:
                 up = self.up[i](resize(d, skip.shape[-2:]))
-            d = self.decoders[i](torch.cat((skip, up), dim=1))
+            fused = (
+                self.adaptive_fusion[i](skip, up)
+                if hasattr(self, "adaptive_fusion")
+                else torch.cat((skip, up), dim=1)
+            )
+            d = self.decoders[i](fused)
             levels.append(d)
         size = x.shape[-2:]
         if self.backbone in ("d8", "d9"):
