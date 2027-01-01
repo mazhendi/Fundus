@@ -133,12 +133,14 @@ class AMSP(nn.Module):
             paths.append(
                 F.interpolate(pooled, size, mode="bilinear", align_corners=False)
             )
+        return x + self.expand(self.fuse(paths))
+
+    def fuse(self, paths):
         weights = self.mix(torch.cat(paths, dim=1))
-        fused = (weights.unsqueeze(2) * torch.stack(paths, dim=1)).sum(dim=1)
-        return x + self.expand(fused)
+        return (weights.unsqueeze(2) * torch.stack(paths, dim=1)).sum(dim=1)
 
 
-def install(net, variant):
+def install(net, variant, *, bridge=AMSP):
     # D7 is fully initialized first. Keep shared weights, data RNG and each
     # optional block's initialization invariant to the other two switches.
     for offset, letter in enumerate("abc", 1):
@@ -157,4 +159,4 @@ def install(net, variant):
                     for c, up in zip(channels[:3], net.up)
                 )
             else:
-                net.decoders[3] = AMSP(channels[3])
+                net.decoders[3] = bridge(channels[3])

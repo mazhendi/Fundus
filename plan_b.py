@@ -46,7 +46,7 @@ def arguments(argv=None):
         "--backbone",
         type=str.lower,
         choices=BACKBONES,
-        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5 / d7_abc_v6",
+        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5 / d7_abc_v6 / d7_abc_v7",
     )
     p.add_argument(
         "--modules",
@@ -57,7 +57,8 @@ def arguments(argv=None):
         "d7_abc_v3 removes the ASIM residual and blends the two upsampling paths. "
         "d7_abc_v4 uses residual-free ASIM and raw encoder queries without blending. "
         "d7_abc_v5 spatially gates the V2 ASIM residual only. "
-        "d7_abc_v6 uses raw encoder queries and adaptive fusion in B.",
+        "d7_abc_v6 uses raw encoder queries and adaptive fusion in B. "
+        "d7_abc_v7 uses V2 A/B with channel-group scale weights in C.",
     )
     p.add_argument(
         "--d7-ds",
@@ -116,8 +117,10 @@ def arguments(argv=None):
         a.modules = a.modules or ("abc" if a.backbone in D7_VARIANTS else "none")
         if a.backbone in D7_VARIANTS and a.modules == "none":
             a.backbone = "d7"
-        elif (a.backbone == "d7_abc_v6" and "b" not in a.modules) or (
-            a.backbone == "d7_abc_v5" and "a" not in a.modules
+        elif (
+            (a.backbone == "d7_abc_v7" and "c" not in a.modules)
+            or (a.backbone == "d7_abc_v6" and "b" not in a.modules)
+            or (a.backbone == "d7_abc_v5" and "a" not in a.modules)
         ):
             a.backbone = "d7_abc_v2"
         elif a.backbone == "d7_abc_v4" and a.modules not in ("ab", "abc"):

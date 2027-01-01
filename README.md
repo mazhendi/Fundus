@@ -6,6 +6,21 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 V7 六库 ABC 初筛
+
+V7 只更改 V2 瓶颈 C 的多尺度融合。A 仍为带外层残差的 ASIM，B 仍以 A 的输出生成 Query，沿用局部注意力上采样、通道拼接和双卷积。C 将 512 通道压缩至 128 通道，保留局部深度卷积和 4×4、2×2、1×1 三条池化路径。四路特征对齐后拼接，在每个位置预测 8 组各 4 个分数。每组仅沿尺度轴做 Softmax，用得到的四个权重融合该组连续的 16 个通道，再按原通道顺序合并、升维并与输入相加。用 V2 同种子初始尺度头的参数复制初始化各组，训练时各组独立学习。V7 ABC 共 27,232,520 个参数，比 V2 ABC 多 3,612 个。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_d7_abc_v3 test_d7_abc_v4 test_six_d7_v2 test_d7_abc_v5 test_d7_abc_v6 test_d7_abc_v7 -v
+python run_six_d7_v7.py --dry-run
+python -u run_six_d7_v7.py
+```
+
+- 在已完成 V2 六库消融的仓库根目录运行。保留各库 D0 的 run.json 以及 D7、V2 A/B/C/AB/AC/BC/ABC 的配置、历史与 best.pt。首次应有 48 组 reuse、6 组 new。缺少历史对照或协议不匹配时停止，不补训对照。新训仅限每库 V7 ABC，沿用 DS4（8/4/2/1）、50 轮、batch 8、256×256、seed 292 和 split_seed 1337。按验证 mean Dice 选单个最佳检查点，四项指标均基于同一检查点复算，不评估测试集。
+- 权重保存在 `runs/plan_b/six4475/anatodino_b/backbones/d7_abc_v7/asim_up_grouped_amsp_g8_v1/abc/`。中断后重跑原命令可复用完整记录、恢复有效断点。全部完成后可加 `--report-only` 只复算报告。
+- 报告位于 `runs/plan_b/six4475/d7_abc_v7_six/split1337-seed292/<时间戳>/`。four_metrics.csv 给出每库九组和六库等权宏平均的 OC Dice、OC IoU、OD Dice、OD IoU。vs_best.csv 给出排名及相对历史最佳、D7 和 V2 ABC 的百分点差值。wins.csv 将四项独占第一和含并列第一分开统计，使用未舍入指标和 1e−12 容差，宏平均不计入库数。
+- 这轮只比较 V7 ABC 与历史对照。后续同版消融仍需用 `plan_b.py` 的 `--model anatodino_b --backbone d7_abc_v7` 分别指定 `--modules c`、`--modules ac` 和 `--modules bc` 补训。A、B、AB 复用 V2，none 复用 D7。
+
 ### D7 V6 六库 ABC 初筛
 
 基于 V2 保留三层 A（带外层残差的 ASIM）和瓶颈 C（AMSP）。B 的三个上采样层都用原始 MiT 特征 Fi 生成 Query，深一级解码特征提供 3×3 邻域的 Key 和 Value。频域跳连 Y 和局部注意力上采样 U 并行计算。将两路特征拼接后，通过 1×1 卷积降至 16 通道、GELU、1×1 卷积和两路 Softmax，得到每个位置的两个权重。权重乘 2 后分别调制 Y 和 U，按原通道顺序拼接后进入 D7 双卷积。末层零初始化使两路初始增益均为 1，保留原有拼接尺度。Query 的来源已改变，因此完整模型初始输出可以不同于 V2。V6 ABC 共 27,244,418 个参数。
