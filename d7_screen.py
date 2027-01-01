@@ -1,4 +1,4 @@
-"""Compare one ABC candidate to eight fixed D7/V2 controls on each dataset."""
+"""Compare one ABC candidate to fixed historical controls on each dataset."""
 
 import argparse
 from collections import Counter
@@ -13,13 +13,15 @@ TOL = 1e-12
 FOUR = ("oc_dice", "oc_iou", "od_dice", "od_iou")
 
 
-def rank_candidate(rows, candidate):
+def rank_candidate(rows, candidate, *, extra_controls=()):
     """Rank unrounded metrics separately. Macro ranks compare model-wise means."""
+    controls = (*MODELS, *extra_controls)
     index = {(r["dataset"], r["model"]): r for r in rows}
     if len(rows) != len(index) or set(index) != {
-        (d, m) for d in DATASETS for m in (*MODELS, candidate)
+        (d, m) for d in DATASETS for m in (*controls, candidate)
     }:
-        raise ValueError("Expected exactly 54 distinct dataset/model results")
+        count = len(DATASETS) * (len(controls) + 1)
+        raise ValueError(f"Expected exactly {count} distinct dataset/model results")
     for row in rows:
         if any(row[k] is None or not 0 <= row[k] <= 1 for k in FOUR):
             raise ValueError(f"Invalid score for {row['dataset']}/{row['model']}")
@@ -28,16 +30,16 @@ def rank_candidate(rows, candidate):
         cohort = DATASETS if ds == "macro_six" else (ds,)
         values = {
             m: {k: mean(index[d, m][k] for d in cohort) for k in FOUR}
-            for m in (*MODELS, candidate)
+            for m in (*controls, candidate)
         }
         scores.extend(dict(dataset=ds, model=m, **v) for m, v in values.items())
         first = tied = 0
         for k in FOUR:
             x = values[candidate][k]
-            best = max(values[m][k] for m in MODELS)
+            best = max(values[m][k] for m in controls)
 
             # Ignore floating-point noise only, never the printed rounding.
-            rank = 1 + sum(values[m][k] - x > TOL for m in MODELS)
+            rank = 1 + sum(values[m][k] - x > TOL for m in controls)
             status = (
                 "behind" if rank > 1 else "tie" if abs(best - x) <= TOL else "first"
             )
@@ -52,11 +54,15 @@ def rank_candidate(rows, candidate):
                     "status": status,
                     "historical_best": best,
                     "leaders": "|".join(
-                        m for m in MODELS if best - values[m][k] <= TOL
+                        m for m in controls if best - values[m][k] <= TOL
                     ),
                     "vs_best_pp": 100 * (x - best),
                     "vs_d7_pp": 100 * (x - values["d7"][k]),
                     "vs_v2_abc_pp": 100 * (x - values["d7_v2_abc"][k]),
+                    **{
+                        "vs_" + m.removeprefix("d7_") + "_pp": 100 * (x - values[m][k])
+                        for m in extra_controls
+                    },
                 }
             )
         wins.append(
@@ -71,18 +77,20 @@ def rank_candidate(rows, candidate):
     return scores, gaps, wins
 
 
-def run_screen(args, jobs, backbone, candidate):
-    if len(jobs) != 54 or len({j.plan.directory for j in jobs}) != 54:
-        raise ValueError("Expected 54 separate run directories")
-    expected = {code: len(DATASETS) for code in (*MODELS, candidate)}
+def run_screen(args, jobs, backbone, candidate, *, extra_controls=()):
+    controls = (*MODELS, *extra_controls)
+    count = len(DATASETS) * (len(controls) + 1)
+    if len(jobs) != count or len({j.plan.directory for j in jobs}) != count:
+        raise ValueError(f"Expected {count} separate run directories")
+    expected = {code: len(DATASETS) for code in (*controls, candidate)}
     if Counter(job.code for job in jobs) != expected:
-        raise ValueError("Expected 48 historical controls and six ABC candidates")
+        raise ValueError("Expected each control and ABC candidate once per dataset")
     if args.dry_run:
         return
     dest, rows = run_matched(
-        args, jobs, backbone + "_six", reuse_only=MODELS, include_iou=True
+        args, jobs, backbone + "_six", reuse_only=controls, include_iou=True
     )
-    scores, gaps, wins = rank_candidate(rows, candidate)
+    scores, gaps, wins = rank_candidate(rows, candidate, extra_controls=extra_controls)
     write(dest / "four_metrics.csv", scores)
     write(dest / "vs_best.csv", gaps)
     write(dest / "wins.csv", wins)

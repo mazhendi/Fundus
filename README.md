@@ -6,6 +6,23 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 V9 六库 ABC 初筛
+
+V9 从 V2 出发，保留 MiT-B2、三个 ASIM、三个局部注意力上采样模块、AMSP、两层共享 D1 卷积以及四级深监督（8/4/2/1）。令 X 为共享 D1 输出，新增的视杯分支依次执行 3×3 深度卷积、8 组 GroupNorm、SiLU 和零初始化的 1×1 卷积，输出残差 R。S1 沿用原始两行权重，分组读取 OC 的 X+R 和 OD 的 X。初始 R 为零，S2–S4 不变。OD 损失不会更新视杯分支，但两项损失仍会更新共享层。V9 ABC 共 27,233,708 个参数，比 V2 ABC 多 4,800 个。
+
+在已有 V2 全消融和 V8 ABC 六库结果的仓库根目录运行，首次预检应为 54 组 reuse、6 组 new。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_d7_abc_v3 test_d7_abc_v4 test_six_d7_v2 test_d7_abc_v5 test_d7_abc_v6 test_d7_abc_v7 test_d7_abc_v8 test_d7_abc_v9 -v
+python run_six_d7_v9.py --dry-run
+python -u run_six_d7_v9.py
+```
+
+- 保留六库 D0 的 run.json 和 54 组对照的原始配置、历史及 best.pt。每库只读复核 D7、V2 A/B/C/AB/AC/BC/ABC 和 V8 ABC，缺失或协议不符时停止。只训练 V9 ABC，沿用 ImageNet 初始化、50 轮、batch 8、256×256、seed 292、split_seed 1337。按验证 mean Dice 选择每组的单个最佳检查点，所有指标均用同一检查点复算。仅验证集，不评估测试集。
+- 权重保存在 `runs/plan_b/six4475/anatodino_b/backbones/d7_abc_v9/v2_d1_cup_residual_v1/abc/`。中断后重新执行原命令可复用完整记录、恢复有效断点。全部完成后可加 `--report-only` 仅复算报告。
+- 报告位于 `runs/plan_b/six4475/d7_abc_v9_six/split1337-seed292/<时间戳>/`。runs.csv 有 60 组记录，four_metrics.csv 列出每库十组及等权宏平均的 OC Dice、OC IoU、OD Dice、OD IoU。vs_best.csv 以全部九个对照为参照给出排名、历史最佳与对应模型，以及相对最佳、D7、V2 ABC、V8 ABC 的百分点差值（含 vs_v8_abc_pp）。wins.csv 分开统计四项独占第一与含并列第一，按未舍入数值比较，容差 1e−12。宏平均不计入库数。
+- 这轮只比较不同版本。单独使用 `plan_b.py --model anatodino_b --backbone d7_abc_v9` 时，所有 `--modules` 组合均保留 OC 残差分支，包括 `none`。
+
 ### D7 V8 六库 ABC 初筛
 
 V8 复用 V2 的 MiT-B2、三个 ASIM、三个局部注意力上采样模块、AMSP 和四级深监督（8/4/2/1）。仅拆分最细层 D1 的第二个卷积块。第一块仍共享，第二块由两个独立的 64 通道 3×3 卷积、GroupNorm 和 SiLU 分支组成。S1 用两组 1×1 卷积，第一组只读 OC 特征，第二组只读 OD 特征。S2–S4 不变。两分支复制相同种子下 V2 第二块的初始参数，保留原有 S1 两行权重，不加载已训练的 V2 最佳权重。V8 ABC 共 27,265,900 个参数，比 V2 ABC 多 36,992 个。

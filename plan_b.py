@@ -46,7 +46,7 @@ def arguments(argv=None):
         "--backbone",
         type=str.lower,
         choices=BACKBONES,
-        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5 / d7_abc_v6 / d7_abc_v7 / d7_abc_v8",
+        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5 / d7_abc_v6 / d7_abc_v7 / d7_abc_v8 / d7_abc_v9",
     )
     p.add_argument(
         "--modules",
@@ -59,7 +59,8 @@ def arguments(argv=None):
         "d7_abc_v5 spatially gates the V2 ASIM residual only. "
         "d7_abc_v6 uses raw encoder queries and adaptive fusion in B. "
         "d7_abc_v7 uses V2 A/B with channel-group scale weights in C. "
-        "d7_abc_v8 splits D1 conv2 by task for any V2 module selection.",
+        "d7_abc_v8 splits D1 conv2 by task for any V2 module selection. "
+        "d7_abc_v9 adds a cup-only residual after shared D1.",
     )
     p.add_argument(
         "--d7-ds",
@@ -116,8 +117,12 @@ def arguments(argv=None):
         if a.weights == "random":
             p.error("D2-D9 require pretrained weights")
         a.modules = a.modules or ("abc" if a.backbone in D7_VARIANTS else "none")
-        # V8 also has a distinct split-D1 control when all A/B/C are off.
-        if a.backbone in D7_VARIANTS and a.modules == "none" and a.backbone != "d7_abc_v8":
+        # V8 and V9 retain their D1 changes even without A/B/C.
+        if (
+            a.backbone in D7_VARIANTS
+            and a.modules == "none"
+            and a.backbone not in ("d7_abc_v8", "d7_abc_v9")
+        ):
             a.backbone = "d7"
         elif (
             (a.backbone == "d7_abc_v7" and "c" not in a.modules)
