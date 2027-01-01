@@ -33,6 +33,10 @@ def model_from_plan(settings):
         modules=settings.get("modules"),
         backbone=settings.get("backbone", "d1"),
     )
+    if "abc_search" in settings:
+        from abc_search_space import configure
+
+        configure(net, settings["abc_search"])
     if settings.get("backbone") == "d7" and "head_weights" in settings:
         depth = len(settings["head_weights"])
         if not 1 <= depth <= len(net.heads):

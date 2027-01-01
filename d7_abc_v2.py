@@ -41,6 +41,10 @@ def adaptation(variant):
 class ASIM(nn.Module):
     """Cross-gate complementary frequency bands without changing their phase."""
 
+    cutoff = CUTOFF
+    residual = 1.0
+    cross = True
+
     def __init__(self, channels):
         super().__init__()
         self.outer_residual = True
@@ -56,13 +60,15 @@ class ASIM(nn.Module):
         h = magnitude.shape[-2]
         fy = torch.fft.fftfreq(h, device=magnitude.device)[:, None]
         fx = torch.fft.rfftfreq(spatial_width, device=magnitude.device)[None, :]
-        mask = torch.sigmoid((CUTOFF - torch.hypot(fy, fx)) / TRANSITION)
+        mask = torch.sigmoid((self.cutoff - torch.hypot(fy, fx)) / TRANSITION)
         # Pointwise channel mixing respects conjugate symmetry. Keep band
         # amplitudes non-negative and use log compression for the DC peak.
         lo = mask * 2 * self.low(torch.log1p(magnitude * mask)).sigmoid()
         hi = (1 - mask) * 2 * self.high(torch.log1p(magnitude * (1 - mask))).sigmoid()
         gate_l = self.from_low(torch.log1p(magnitude * lo)).sigmoid()
         gate_h = self.from_high(torch.log1p(magnitude * hi)).sigmoid()
+        if not self.cross:
+            return lo * gate_l + hi * gate_h
         return lo * gate_h + hi * gate_l
 
     def forward(self, x):
@@ -74,6 +80,8 @@ class ASIM(nn.Module):
             filtered = spectrum * self.spectral_gain(spectrum.abs(), z.shape[-1])
             y = torch.fft.irfft2(filtered, s=z.shape[-2:], norm="ortho")
         transformed = self.expand(y.to(z.dtype))
+        if self.residual != 1:
+            x = x * self.residual
         return x + transformed if self.outer_residual else transformed
 
 
@@ -85,11 +93,13 @@ class AdaptiveUpsample(nn.Module):
         self.query = nn.Conv2d(skip_channels, KEY_DIM, 1)
         self.key = nn.Conv2d(coarse_channels, KEY_DIM, 1, bias=False)
 
+    kernel = 3
+
     @staticmethod
-    def patches(x):
+    def patches(x, kernel=3):
         n, c, h, w = x.shape
-        tiles = F.unfold(F.pad(x, (1, 1, 1, 1), mode="replicate"), 3)
-        return tiles.reshape(n, c, 9, h * w).permute(0, 3, 2, 1)
+        tiles = F.unfold(F.pad(x, (kernel // 2,) * 4, mode="replicate"), kernel)
+        return tiles.reshape(n, c, kernel**2, h * w).permute(0, 3, 2, 1)
 
     def forward(self, skip, coarse, value):
         n, c, h, w = value.shape
@@ -99,16 +109,18 @@ class AdaptiveUpsample(nn.Module):
             raise ValueError("Expected adjacent MiT feature resolutions")
         q = F.pad(self.query(skip), (0, dw, 0, dh))
         q = F.pixel_unshuffle(q, 2).reshape(n, KEY_DIM, 4, h * w).permute(0, 3, 2, 1)
-        k = self.patches(self.key(coarse))
+        k = self.patches(self.key(coarse), self.kernel)
         scores = (q * (KEY_DIM**-0.5)) @ k.transpose(-1, -2)
         weights = scores.float().softmax(dim=-1).to(value.dtype)
-        out = weights @ self.patches(value)
+        out = weights @ self.patches(value, self.kernel)
         out = out.permute(0, 3, 2, 1).reshape(n, c * 4, h, w)
         return F.pixel_shuffle(out, 2)[..., :height, :width]
 
 
 class AMSP(nn.Module):
     """One native path and three context grids, weighted separately at each site."""
+
+    pools = POOL_SIZES
 
     def __init__(self, channels=512, width=128):
         super().__init__()
@@ -127,7 +139,7 @@ class AMSP(nn.Module):
         z = self.reduce(x)
         size = z.shape[-2:]
         paths = [self.local(z)]
-        for grid, project in zip(POOL_SIZES, self.context):
+        for grid, project in zip(self.pools, self.context):
             target = tuple(min(grid, dim) for dim in size)
             pooled = project(F.adaptive_avg_pool2d(z, target))
             paths.append(

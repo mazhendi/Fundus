@@ -6,6 +6,27 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### D7 V2 的 Optuna 自动搜索（WSL / Linux）
+
+在已有 Six4475 数据、六库原始 D0 配置和 D7/V2 共 48 组完整训练目录的环境运行。每个历史目录需要原始 run.json、history.json 和 best.pt。只使用单库训练、验证分区，核对原始划分清单和指纹，测试分区不参与预测或选模。
+
+```bash
+python -m pip install 'optuna>=4.5,<5'
+python -m unittest test_d7 test_d7_abc_v2 test_six_d7_v2 test_abc_search -v
+python run_abc_search.py --dry-run
+python -u run_abc_search.py --audit-only
+python -u run_abc_search.py --parallel 2
+```
+
+- 默认写入 `runs/plan_b/six4475/optuna_v2/search01/`，原始结果只读。新实验用全新的 `--dest`，各步骤使用相同目录和预算。原命令可继续未完成的队列。单机单协调进程使用文件锁、SQLite 和独立的候选目录。默认串行，`--parallel 2` 在同一 GPU 同时跑两个数据集，显存不足时改回 1。按默认 30 个候选预留约 35 GiB 空间。恢复时复用已完成的试验，重启后 TPE 后续抽样顺序可能变化。
+- `--dry-run` 在第 10、15、20、25、30、35、40 轮分别回放截至该轮的最佳 mean Dice 选模，记录八种消融在各库、两库和六库的 Spearman 排名相关、最终冠军在早期的名次、选错冠军的损失（百分点），见 curves.csv。每个库的 OC/OD 来自同一个检查点。历史逐轮仅有 Dice。
+- `--audit-only` 在 CUDA 复核 48 个最佳检查点，按原验证集 TTA、有效标签逐图复算 IoU，并核对 Dice，写出 controls.csv、reliability.csv、decision.json 后停止。正式运行也会自动执行这些检查，复用同一实验的 controls.json。reliability.csv 的 four 行检验早期双 Dice 平衡分对完整训练四指标平衡分的预测能力。
+- 预设筛选规则为 G1020 和 ORIGA 等权平均的早期平衡分对完整双 Dice、完整四指标平衡分的排名相关均至少 0.70，两位最终冠军在早期均排前二。同期两库 OC Dice、OD Dice、mean Dice 各自的排名相关均至少 0.50，且至少四个单库的平衡分相关达到 0.50。并列按最差名次处理。取最早满足条件的轮数。八种历史消融只提供探索性校准，不能保证新搜索空间中不漏掉好配置。
+- 通过时默认 `--trials 30` 个不同配置在 G1020、ORIGA 使用上述轮数初筛，全程按 50 轮余弦学习率和原始初始化训练，前五从 last.pt 恢复到 50 轮。如果没有合格轮数，则默认改为 `--full-trials 10` 个配置在两库完整跑 50 轮，复用前五结果。两种路径都只让排名前二的配置补齐另四库。两个预算可在新实验开始前调整，最小均为 5。
+- `abc_search_space.py` 中列出 13 个离散参数。A 搜索跳连层级、频率切分、输入残差系数和跨频段或同频段门控。B 搜索 3×3 或 5×5 窗口、原始或经过 A 的 Query、注意力与双线性路径的融合比例。C 搜索局部卷积核、通道宽度、尺度分组和池化网格。另搜索 OC 相对 OD 的损失权重和四级监督权重。其余固定为 seed 292、split_seed 1337、batch 8、256×256、原始增强和验证协议。配置保存在检查点 plan.abc_search，按 model_from_plan 重建。各候选独立训练。
+- Optuna 多目标 TPE 最大化等权宏平均 OC Dice、OC IoU、OD Dice、OD IoU，screen.csv 标明 Pareto 前沿。每个阶段均相对相同预算的原始 V2 ABC 计算增量。先分别计算杯和盘的平均增量（百分点），两者均值与较小值各占平衡分的一半。短周期晋级只用经回放检验的两项 Dice，完整训练与最终选择均用四项。平分时优先较早试验。full_screen.csv、six.csv 和对应的 *_runs.csv 记录排名和逐库结果。best.json 是搜索到的最高分候选，分数非正时不建议替换 V2。trial_*_four_metrics.csv、*_vs_best.csv、*_wins.csv 分别给出各候选与历史 48 组的对照、差值、独占和并列第一统计。两名候选都报告，按六库平衡分选择，不按获胜库数事后切换。
+- 这六个库的验证集都参与了开发。改变损失或监督权重后，历史对照只能用于筛选。需要正式消融时，保持同一命令追加 `--confirm`，锁定胜出配置的训练策略，在六库对 none/A/B/C/AB/AC/BC/ABC 采用 292、293、294 三个配对种子，输出 matched_ablation.csv 和 matched_seed_means.csv。该阶段涉及 144 组结果，复用已完成的胜出 ABC，默认不启动。测试集仍保留。
+
 ### D7 V9 六库 ABC 初筛
 
 V9 从 V2 出发，保留 MiT-B2、三个 ASIM、三个局部注意力上采样模块、AMSP、两层共享 D1 卷积以及四级深监督（8/4/2/1）。令 X 为共享 D1 输出，新增的视杯分支依次执行 3×3 深度卷积、8 组 GroupNorm、SiLU 和零初始化的 1×1 卷积，输出残差 R。S1 沿用原始两行权重，分组读取 OC 的 X+R 和 OD 的 X。初始 R 为零，S2–S4 不变。OD 损失不会更新视杯分支，但两项损失仍会更新共享层。V9 ABC 共 27,233,708 个参数，比 V2 ABC 多 4,800 个。

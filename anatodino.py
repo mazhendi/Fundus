@@ -316,7 +316,9 @@ class AnatoDINO(nn.Module):
             if hasattr(self, "reassembly"):
                 # D7's existing pointwise projection supplies the coarse values.
                 # In V4 and V6, localization uses the raw encoder feature.
-                raw_query = self.backbone in ("d7_abc_v4", "d7_abc_v6")
+                raw_query = self.backbone in ("d7_abc_v4", "d7_abc_v6") or getattr(
+                    self, "raw_query", False
+                )
                 query_input = features[i] if raw_query else skip
                 up = self.reassembly[i](query_input, d, self.up[i](d))
                 if hasattr(self, "blend"):

@@ -59,7 +59,11 @@ def cached(dataset, workers):
     return data
 
 
-def fit(a, device, *, plan=None):
+def fit(a, device, *, plan=None, stop_after=None):
+    # A fidelity cap must not change the cosine schedule or checkpoint protocol.
+    limit = a.epochs if stop_after is None else stop_after
+    if not 1 <= limit <= a.epochs:
+        raise ValueError("Invalid epoch cap")
     random.seed(a.seed)
     torch.manual_seed(a.seed)
     train, val = (
@@ -159,7 +163,7 @@ def fit(a, device, *, plan=None):
         writer = SummaryWriter(str(directory / "events"), purge_step=len(history) + 1)
     best = max((r["mean_dice"] for r in history), default=-1.0)
     try:
-        for epoch in range(len(history) + 1, a.epochs + 1):
+        for epoch in range(len(history) + 1, limit + 1):
             if plan:
                 if (
                     a.patience
@@ -204,6 +208,11 @@ def fit(a, device, *, plan=None):
                     else:
                         logits = net(x)
                 label_flags = flags[0].to(device) if flags else None
+                if "abc_search" in settings:
+                    # loss() normalizes by the sum of valid pair weights.
+                    ratio = settings["abc_search"]["oc_weight"]
+                    if ratio != 1:
+                        label_flags = label_flags * y.new_tensor([ratio, 1.0])
                 if ashs:
                     objective = ashs_loss(
                         logits, y, label_flags, head_weights, ashs, gate_stats
