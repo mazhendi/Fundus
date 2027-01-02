@@ -81,11 +81,14 @@ class SevenTests(unittest.TestCase):
                 queue.assert_not_called()
                 jobs, counts = seven.prepare(args)
             self.assertEqual(MODELS, ("d7_abc_v2", "d7"))
-            self.assertEqual(counts, {"new": 11})
-            self.assertEqual(len(jobs), 11)
-            self.assertEqual(len({j.plan.directory for j in jobs}), 11)
-            self.assertEqual(sum(j.args.dataset == "refuge" for j in jobs), 5)
-            self.assertEqual(len(list((args.dest / "splits").glob("*.json"))), 11)
+            self.assertEqual(counts, {"new": 7})
+            self.assertEqual(len(jobs), 7)
+            self.assertEqual(len({j.plan.directory for j in jobs}), 7)
+            self.assertEqual(sum(j.args.dataset == "refuge" for j in jobs), 1)
+            self.assertEqual({j.plan.settings["repeat"] for j in jobs}, {1})
+            self.assertTrue((args.dest / "splits/refuge-1.json").exists())
+            self.assertFalse((args.dest / "splits/refuge-2.json").exists())
+            self.assertEqual(len(list((args.dest / "splits").glob("*.json"))), 7)
             self.assertTrue(
                 all(
                     j.code == "d7_abc_v2"
@@ -114,7 +117,7 @@ class SevenTests(unittest.TestCase):
                 }
 
             with (
-                patch.object(seven, "prepare", return_value=(jobs, {"cached": 11})),
+                patch.object(seven, "prepare", return_value=(jobs, {"cached": 7})),
                 patch("nas_queue.cached", side_effect=fake_score),
                 patch("nas_queue.calibrate") as probe,
                 patch("nas_queue.pool") as pool,
@@ -122,23 +125,27 @@ class SevenTests(unittest.TestCase):
                 seven.run(args)
                 probe.assert_not_called()
                 pool.assert_not_called()
-            with (args.dest / "reports/v2_abc_only_e1_seven/runs.csv").open() as f:
+            with (args.dest / "reports/v2_abc_e1_seven_once/runs.csv").open() as f:
                 report = list(csv.DictReader(f))
-            self.assertEqual(len(report), 11)
+            self.assertEqual(len(report), 7)
             self.assertEqual({r["optimizer"] for r in report}, {"adam"})
 
-    def test_repeat_weighting(self):
+    def test_single_draw_and_macro(self):
         rows = [
             {
                 "dataset": ds,
                 "repeat": i,
-                **dict.fromkeys(seven.METRICS, i / 10 if ds == "refuge" else 0.0),
+                **dict.fromkeys(seven.METRICS, 0.3 if ds == "refuge" else 0.0),
             }
             for ds, i in seven.EXPECTED
         ]
         scores = {r["dataset"]: r["oc_dice"] for r in seven.summarize(rows)}
         self.assertAlmostEqual(scores["refuge"], 0.3)
-        self.assertAlmostEqual(scores["refuge_sd"], 0.025**0.5)
+        self.assertNotIn("refuge_sd", scores)
+        with self.assertRaises(ValueError):
+            seven.summarize(
+                [dict(r, repeat=2) if r["dataset"] == "refuge" else r for r in rows]
+            )
         self.assertAlmostEqual(scores["mihi5_macro"], 0.3 / 5)
         self.assertAlmostEqual(scores["s11_extra_macro"], 0)
         self.assertAlmostEqual(scores["all7_macro"], 0.3 / 7)

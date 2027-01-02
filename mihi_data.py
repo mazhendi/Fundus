@@ -40,7 +40,9 @@ def inventory(root, gamma=False):
     return records, info, grouped_ids(records, None)
 
 
-def partitions(records, groups, ds):
+def partitions(records, groups, ds, *, refuge_repeats=5):
+    if refuge_repeats not in (1, 5):
+        raise ValueError("Use the first REFUGE split or the original five draws")
     cohort = {
         f"{ds}/ROIs/image/{r['id']}.png": r for r in records if r["dataset"] == ds
     }
@@ -77,7 +79,8 @@ def partitions(records, groups, ds):
         if len(source) != 400:
             raise ValueError("Unexpected REFUGE training cohort")
     out = []
-    for repeat in range(1, 6 if ds == "refuge" else 2):
+    repeats = refuge_repeats if ds == "refuge" else 1
+    for repeat in range(1, repeats + 1):
 
         def draw(paths, quota, tag, repeat=repeat):
             return exact_partition(

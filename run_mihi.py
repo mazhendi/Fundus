@@ -103,7 +103,7 @@ def make_job(root, dest, info, split, parts, experiment, model):
     return Job(model, opts, a, plan)
 
 
-def mihi_jobs(args, models):
+def mihi_jobs(args, models, *, refuge_repeats=5):
     """Share exact manifests and job directories across matched studies."""
     cohorts = {}
     folder = args.dest / "splits"
@@ -114,7 +114,7 @@ def mihi_jobs(args, models):
         if gamma not in cohorts:
             cohorts[gamma] = inventory(root, gamma)
         rows, info, groups = cohorts[gamma]
-        for split in partitions(rows, groups, ds):
+        for split in partitions(rows, groups, ds, refuge_repeats=refuge_repeats):
             parts = pairs(root, split)
             freeze(
                 folder / f"{ds}-{split.repeat}.json",

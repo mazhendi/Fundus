@@ -1,10 +1,10 @@
-"""Run only D7 V2 ABC with Adam 1e-4 across seven datasets. Validation only."""
+"""Run V2 ABC once per dataset with Adam 1e-4. Validation only."""
 
 import argparse
 import fcntl
 from collections import Counter
 from pathlib import Path
-from statistics import mean, stdev
+from statistics import mean
 
 import torch
 
@@ -20,9 +20,7 @@ from run_mihi import METRICS, mihi_jobs, status, training_options
 MODEL = "d7_abc_v2"
 PAPER = ("drishti", "rim", "refuge", "origa", "gamma")
 EXTRA = ("g1020", "chaksu")
-EXPECTED = {
-    (ds, i) for ds in PAPER + EXTRA for i in range(1, 6 if ds == "refuge" else 2)
-}
+EXPECTED = {(ds, 1) for ds in PAPER + EXTRA}
 
 
 def supplemental_job(args, ds):
@@ -115,14 +113,14 @@ def prepare(args):
             "Prepare GAMMA first with python prepare_mihi_gamma.py --dest "
             + str(args.gamma_root)
         )
-    jobs = list(mihi_jobs(args, (MODEL,)))
+    jobs = list(mihi_jobs(args, (MODEL,), refuge_repeats=1))
     jobs.extend(supplemental_job(args, ds) for ds in EXTRA)
     if (
         {(j.args.dataset, j.plan.settings["repeat"]) for j in jobs} != EXPECTED
         or len(jobs) != len(EXPECTED)
         or len({j.plan.directory for j in jobs}) != len(jobs)
     ):
-        raise ValueError("Expected eleven distinct jobs across seven datasets")
+        raise ValueError("Expected one job per dataset on split 1")
     counts = Counter(check(j) for j in jobs)
     print("V2 ABC only, E1, validation only", len(jobs), dict(counts), flush=True)
     # Start larger training sets early to reduce the tail of the parallel queue.
@@ -136,17 +134,19 @@ def summarize(rows):
     ):
         raise ValueError("Missing or duplicated validation results")
 
-    def stats(name, group, fn=mean):
-        return {"dataset": name, **{k: fn(r[k] for r in group) for k in METRICS}}
+    by = {r["dataset"]: r for r in rows}
 
-    by = {ds: [r for r in rows if r["dataset"] == ds] for ds in PAPER + EXTRA}
-    avgs = {ds: stats(ds, group) for ds, group in by.items()}
+    def macro(name, datasets):
+        return {
+            "dataset": name,
+            **{k: mean(by[ds][k] for ds in datasets) for k in METRICS},
+        }
+
     return [
-        *avgs.values(),
-        stats("refuge_sd", by["refuge"], stdev),
-        stats("mihi5_macro", [avgs[ds] for ds in PAPER]),
-        stats("s11_extra_macro", [avgs[ds] for ds in EXTRA]),
-        stats("all7_macro", avgs.values()),
+        *[{"dataset": ds, **{k: by[ds][k] for k in METRICS}} for ds in PAPER + EXTRA],
+        macro("mihi5_macro", PAPER),
+        macro("s11_extra_macro", EXTRA),
+        macro("all7_macro", PAPER + EXTRA),
     ]
 
 
@@ -156,7 +156,7 @@ def run(args):
         return
     if counts["cached"] != len(jobs) and not torch.cuda.is_available():
         raise RuntimeError("CUDA required for pending training or validation")
-    out = args.dest / "reports" / "v2_abc_only_e1_seven"
+    out = args.dest / "reports" / "v2_abc_e1_seven_once"
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     for j, r in zip(jobs, Queue(args).run(jobs), strict=True):
