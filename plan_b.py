@@ -13,13 +13,13 @@ from plan_data import DATASETS, build_plan
 from train import fit
 
 
-def arguments(argv=None):
+def arguments(argv=None, *, datasets=DATASETS):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("--mode", choices=["intra", "zero"], default="intra")
     p.add_argument(
         "--dataset",
-        choices=DATASETS,
+        choices=datasets,
         help="intra dataset (rim) or zero-shot target (drishti)",
     )
     p.add_argument(

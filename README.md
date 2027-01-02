@@ -6,6 +6,44 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### MiHi-Unet 划分下的 D7 与 V2 ABC 优化器对照（WSL / Linux）
+
+按 [MiHi-Unet，表 1 与第 4.1–4.2 节](https://doi.org/10.1016/j.engappai.2026.114686) 设置训练池与测试池。论文没有给出验证集大小和随机抽样清单。本项目从各训练池固定留出约 10% 做验证，按原图和 ROI 哈希合并重复组，使用划分种子 1337。可复现下表的样本数和抽样规则，无法保证与作者逐图一致。
+
+| 数据集 | 论文训练池 | 实际训练 | 验证 | 留出测试 | 来源与抽样 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Drishti-GS | 50 | 45 | 5 | 51 | 沿用 DoFE 的 train/test |
+| RIM-ONE-r3 | 99 | 89 | 10 | 60 | 沿用 DoFE 的 train/test |
+| REFUGE | 360 | 324 | 36 | 40 | 只用 Zeiss 400 张，每次测试抽青光眼 10、正常 30，验证抽 3、33 |
+| ORIGA | 520 | 468 | 52 | 130 | 650 张随机划分 |
+| GAMMA | 50 | 45 | 5 | 50 | 仅使用公开训练集的 100 张有标注眼底图 |
+
+REFUGE 的 g0001–g0040 和 n0001–n0360 对应源文件的青光眼与正常目录。独立分层抽样 5 次，允许不同重复之间有重叠。每个重复内 8 组实验共用清单。每组独立用 ImageNet 权重初始化，只训练和验证。划分与旧 S11 不同，部分留出图曾用于旧实验训练或验证，不能宣称为全项目从未接触的盲测集。预检会记录留出图与旧 S11 各子集的重叠数。不要上传清单、权重或原始数据。
+
+| 实验 | 优化器 | 初始学习率 |
+| --- | --- | ---: |
+| E1 | Adam | 1e-4 |
+| E2 | Adam | 2e-4 |
+| E3 | AdamW | 1e-4 |
+| E4 | AdamW | 2e-4 |
+
+E1 对齐论文的优化器和初始学习率。所有配置保持原项目的 ROI 与训练方法，输入 256×256，50 轮，无早停，batch 8，训练种子 292，强增强，AMP，缓存，三视图 TTA，BCE + soft Dice，四级深监督 8/4/2/1，梯度裁剪 1.0，余弦调度下限 1e-6。两种优化器的 weight_decay 系数均为 1e-4，Adam 使用耦合 L2，AdamW 使用解耦权重衰减。论文采用 224 输入、交叉熵和早停，解读时应注明这些差异。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_mihi -v
+python run_mihi.py --datasets drishti rim refuge --dry-run
+python -u run_mihi.py --datasets drishti rim refuge --parallel auto --max-parallel 4
+```
+
+默认三库共 56 组，每组设置 14 次训练。按 E1 到 E4 执行。可用 `--experiments e1 e2` 仅跑 Adam，再按原命令补全。预检在 `runs/plan_b/mihi_optimizer/splits/` 固定清单。建议预留 40 GiB。自动并发由 GPU 实测吞吐与可用显存决定，单卡显存不足时降低并发。使用相同命令可续跑，已完成且配置与清单一致的任务复用。并发队列复用现有基础设施，单任务的 `nas_score.json` 仅是验证结果缓存。此次没有结构搜索。仅按验证 mean Dice 选模，重新推理核验最佳权重。每组完成后生成对应 CSV，最终在 `reports/` 下写入逐次 `runs.csv`、汇总 `summary.csv` 和配对差值 `contrasts.csv`。先对 REFUGE 五次结果取平均，再对数据集等权平均。差值为原始指标之差，Dice/IoU 乘 100 即百分点。
+
+另两库可单独准备和预检。ORIGA 复用 Six4475。GAMMA 使用 [公开镜像](https://www.kaggle.com/datasets/nebuplacid/gamma-challenge-dataset) 的 v2 归档，遵守数据许可。脚本用 curl 范围请求获取约 76 MB，校验三个区段的 SHA-256，在支持稀疏文件的 WSL Linux 文件系统临时重建所需 ZIP 区段，转换并验证全部 100 对 ROI。也可用 `--archive 本地原始ZIP路径`。单独放在 `datasets/MiHiGamma`，不会写入 Six4475。GAMMA 缺失不影响前三库。
+
+```bash
+python prepare_mihi_gamma.py
+python run_mihi.py --datasets origa gamma --dry-run
+```
+
 ### V2 进化式架构搜索（WSL / Linux）
 
 在 `fundus` 环境中使用已有的 Optuna 4.x（建议 4.5 以上，测试版本为 4.9.0）。沿用上一轮的 `runs/plan_b/six4475/optuna_v2/search01/controls.json`。若缓存位于其他目录，预检和正式运行时均指定 `--controls 路径`。脚本核对六库 D0 配置、48 组 D7/V2 的 run.json、history.json、验证样本数及最佳轮次 Dice。IoU 取自已复核的缓存，无需恢复已删除的历史权重。请为新权重、日志和写入临时文件预留约 80 GiB。

@@ -72,16 +72,17 @@ def choose(samples):
 def calibrate(settings, limit, dest):
     from threading import BrokenBarrierError
 
-    # Include a large local window and a second branch in the stress test.
-    settings = dict(
-        settings,
-        nas_genes=dict(
-            settings["nas_genes"],
-            b_path="local7",
-            b_side="shuffle+concat",
-            b_refine="inverted",
-        ),
-    )
+    if "nas_genes" in settings:
+        # Include a large local window and a second branch in the stress test.
+        settings = dict(
+            settings,
+            nas_genes=dict(
+                settings["nas_genes"],
+                b_path="local7",
+                b_side="shuffle+concat",
+                b_refine="inverted",
+            ),
+        )
     samples = []
     free = torch.cuda.mem_get_info()[0] / GIB
     for n in range(1, limit + 1):

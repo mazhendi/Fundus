@@ -59,6 +59,14 @@ def cached(dataset, workers):
     return data
 
 
+def make_optimizer(params, lr, name):
+    """Legacy plans use AdamW. Keep the decay coefficient fixed across optimizers."""
+    if name not in ("adam", "adamw"):
+        raise ValueError(f"Unsupported optimizer: {name}")
+    cls = torch.optim.Adam if name == "adam" else torch.optim.AdamW
+    return cls(params, lr=lr, weight_decay=1e-4)
+
+
 def fit(a, device, *, plan=None, stop_after=None):
     # A fidelity cap must not change the cosine schedule or checkpoint protocol.
     limit = a.epochs if stop_after is None else stop_after
@@ -113,7 +121,7 @@ def fit(a, device, *, plan=None, stop_after=None):
         initialize(net, a.weights)
     net.to(device)
     trainable = [p for p in net.parameters() if p.requires_grad]
-    optim = torch.optim.AdamW(trainable, lr=a.lr, weight_decay=1e-4)
+    optim = make_optimizer(trainable, a.lr, settings.get("optimizer", "adamw"))
     scaler = torch.amp.GradScaler("cuda", enabled=amp)
     history = []
     if a.resume:

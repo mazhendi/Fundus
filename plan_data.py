@@ -265,6 +265,13 @@ def build_plan(a):
             },
         )
         out = a.out / "six4475"
+    directory = model_directory(a, settings, out)
+    return Plan(train, val, test, settings, directory, validity)
+
+
+def model_directory(a, settings, out):
+    """Attach the model recipe independently of the cohort partition."""
+    target = a.target
     if getattr(a, "model", "mit_b2") == "segdino_s":
         from setup_segdino import DINO_REV, SEG_REV
 
@@ -391,8 +398,7 @@ def build_plan(a):
         out = out / a.model
         if a.weights == "random":
             out = out / "random"
-    directory = out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
-    return Plan(train, val, test, settings, directory, validity)
+    return out / f"{a.mode}-{target}" / f"split{a.split_seed}-seed{a.seed}"
 
 
 def augment_batch(x, y, mode):
