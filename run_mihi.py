@@ -28,10 +28,8 @@ MODELS = ("d7_abc_v2", "d7")
 METRICS = (*FOUR, "mean_dice", "final_mean_dice", *EXTRA)
 
 
-def make_job(root, dest, info, split, parts, experiment, model):
-    optimizer, lr = EXPERIMENTS[experiment]
-    ds = split.dataset
-    opts = [
+def training_options(root, dest, ds, model, lr):
+    return [
         str(root),
         "--out",
         str(dest),
@@ -58,6 +56,12 @@ def make_job(root, dest, info, split, parts, experiment, model):
         "--workers",
         "0",
     ]
+
+
+def make_job(root, dest, info, split, parts, experiment, model):
+    optimizer, lr = EXPERIMENTS[experiment]
+    ds = split.dataset
+    opts = training_options(root, dest, ds, model, lr)
     a = arguments(opts, datasets=tuple(SIZES))
     settings = {
         "protocol": "mihi-v1",
@@ -99,10 +103,9 @@ def make_job(root, dest, info, split, parts, experiment, model):
     return Job(model, opts, a, plan)
 
 
-def prepare(args):
+def mihi_jobs(args, models):
+    """Share exact manifests and job directories across matched studies."""
     cohorts = {}
-    jobs = []
-    states = Counter()
     folder = args.dest / "splits"
     folder.mkdir(parents=True, exist_ok=True)
     for ds in args.datasets:
@@ -132,18 +135,22 @@ def prepare(args):
                 flush=True,
             )
             for e in args.experiments:
-                for model in MODELS:
-                    job = make_job(root, args.dest, info, split, parts, e, model)
-                    p = job.plan.directory
-                    if (
-                        p.is_dir()
-                        and not (p / "last.pt").exists()
-                        and not (p / "history.json").exists()
-                    ):
-                        states["restart"] += 1
-                    else:
-                        states[inspect_run(job)[0]] += 1
-                    jobs.append(job)
+                for model in models:
+                    yield make_job(root, args.dest, info, split, parts, e, model)
+
+
+def status(job):
+    path = job.plan.directory
+    if path.is_dir() and not any(
+        (path / name).exists() for name in ("last.pt", "history.json")
+    ):
+        return "restart"
+    return inspect_run(job)[0]
+
+
+def prepare(args):
+    jobs = list(mihi_jobs(args, MODELS))
+    states = Counter(status(job) for job in jobs)
     jobs.sort(key=lambda j: j.plan.settings["experiment"])
     if len({j.plan.directory for j in jobs}) != len(jobs):
         raise ValueError("Repeated job path")

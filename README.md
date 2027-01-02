@@ -6,6 +6,23 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### 七库完整模型 · V2 ABC（WSL / Linux）
+
+只训练 `d7_abc_v2`，固定开启 A、B、C，使用下节 E1 配置。入口不接受模型、优化器、学习率或测试集评估开关。不会训练 D7 对照、单模块或其他候选组合。需要已有的 `datasets/Six4475` 和可用的 MiT-B2 ImageNet 权重。GAMMA 准备命令会复核已有数据，缺少时按下节说明下载并转换。建议为权重、日志和临时文件预留 8 GiB 以上。
+
+```bash
+python -m unittest test_mihi test_seven_v2 -v
+python prepare_mihi_gamma.py
+python run_seven_v2.py --dry-run
+python -u run_seven_v2.py --max-parallel 4
+```
+
+- Drishti-GS、RIM-ONE-r3、ORIGA、GAMMA 各一次，REFUGE 重复五次，使用下节同一组清单及 E1 完整模型目录。G1020 使用 714/153/153，Chákṣu 使用 941/201/203，沿用 Six4475 S11 及原有重复分组和缺失标注掩码，在 `supplement/e1/` 独立存放。预检应显示 11 个任务。
+- 所有任务使用 Adam，初始学习率 1e-4，50 轮，无早停，按验证集 OC 和 OD 平均 Dice 最高轮次选模。使用项目现有 ROI 与训练协议。Drishti-GS 和 GAMMA 各只有 5 张验证图，结果应结合样本量解释。留出测试图与旧实验的重叠限制见下节。
+- 默认单卡自动并行。先实测合成输入下的显存余量与吞吐量，在接近最大吞吐量的方案中选择较低并发数，上限 4。可用 `--max-parallel 2` 限制并发，或指定 1 串行。显存不足时队列降低并发并重试，单任务仍不足时停止。不要与旧优化器队列同时运行。
+- 默认根目录 `runs/plan_b/mihi_optimizer/`。预检固定清单并核对已有记录，配置不匹配时停止。相同命令可复用已核验的结果或继续未完成的训练。沿用队列的 `nas_score.json` 缓存名称，未启用架构搜索。每次训练的日志与权重目录同级。
+- 汇总在 `reports/v2_abc_only_e1_seven/`。跑完后检查 `runs.csv` 中 11 行的模型、划分指纹、最佳验证指标、耗时和显存。查看 `summary.csv` 的七库分项、REFUGE 五次样本标准差、前五库与补充两库各自的宏平均、七库宏平均。REFUGE 先取均值再参与各库等权平均。所有指标来自验证集。
+
 ### MiHi-Unet 划分下的 D7 与 V2 ABC 优化器对照（WSL / Linux）
 
 按 [MiHi-Unet，表 1 与第 4.1–4.2 节](https://doi.org/10.1016/j.engappai.2026.114686) 设置训练池与测试池。论文没有给出验证集大小和随机抽样清单。本项目从各训练池固定留出约 10% 做验证，按原图和 ROI 哈希合并重复组，使用划分种子 1337。可复现下表的样本数和抽样规则，无法保证与作者逐图一致。
