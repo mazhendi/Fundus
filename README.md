@@ -6,6 +6,21 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### 六库 V2 单独替换 A 为 DWIM · 固定 50 轮（WSL / Linux）
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_six_d7_v2 test_dwim -v
+python run_six_dwim.py --dry-run
+python -u run_six_dwim.py --max-parallel 4
+```
+
+- 新入口 `d7_dwim` 只替换 F1、F2、F3 上的 ASIM，保留 V2 的 3×3 局部注意力上采样 B、AMSP 瓶颈 C 和原有解码器。启用 B 时，Query 与解码器拼接都使用同一条跳连输出。原 `d7_abc_v2` 仍可独立复现。
+- A 用 1×1 卷积将通道压到原来的 1/4，再做正交 Haar 分解。LL 分别与 LH（水平边缘）、HL（垂直边缘）、HH 配对，使用 1×7、7×1、3×3 的独立深度卷积和 GELU。每对拼接两路绝对值，经过 1×1 卷积和两倍 sigmoid，拆出两路增益，初值均为 1。增益乘回带符号的响应。低频和高频分别拼接，用 1×1 卷积映射为一组 LL 与三组细节子带，Haar 逆变换后用 1×1 卷积恢复通道，不加外层残差。
+- 首次预检应得到 48 组历史对照及 24 组新任务。读取原 Six4475 的划分、审计指纹、各组 `run.json`、50 轮 `history.json` 和存档 `runs/plan_b/six4475/optuna_v2/search01/controls.json`，存档位置可用 `--controls` 指定。核对最佳轮、样本数和 Dice，旧 IoU 和边界指标直接取自存档，无需重新加载旧权重。缺失或冲突时停止，不自动重训旧组。
+- G1020、ORIGA、RIM、Drishti、REFUGE、Chákṣu 各新训 A、AB、AC、ABC。固定 MiT-B2 ImageNet 初始化、强增强、256×256、batch 8、AdamW、初始学习率 2e-4、50 轮余弦调度、四级监督 8/4/2/1、AMP、缓存、seed 292、split seed 1337。按验证 mean Dice 选最佳轮，用同一检查点核验三视图 TTA 结果。关闭早停、搜索与测试集评估。
+- 用合成输入测速并检查显存余量，自动选择 1 至 4 路并行，训练遇到 CUDA OOM 时降并发重试。重跑同一命令可续训或复核已完成组。全部完成后用 `--report-only` 仅复核并重建报告。新结果独立写入 `runs/plan_b/six4475/d7_dwim_50/`，建议预留至少 15 GiB。
+- `reports/<时间戳>/` 下的 `runs.csv` 为 24 组新结果。`v2_controls.csv` 保留原八组消融，`ablation.csv` 将原 D7、B、C、BC 与新四组组成同一张表。`comparison.csv` 对比原 D7，`marginal.csv` 给出 ABC 分别减去 BC、AC、AB 的变化。`vs_v2.csv` 逐库及六库等权宏平均比较 DWIM 与同组合 ASIM。`abc_ranks.csv` 在新旧两套八组消融内分别按未舍入的 OC Dice、OC IoU、OD Dice、OD IoU 统计 ABC 的名次，区分独占第一、并列第一和落后。
+
 ### 六库 D7 与 V2 全消融 · 100 轮上限，早停耐心值 30（WSL / Linux）
 
 ```bash

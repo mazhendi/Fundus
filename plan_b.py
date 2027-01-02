@@ -46,7 +46,7 @@ def arguments(argv=None, *, datasets=DATASETS):
         "--backbone",
         type=str.lower,
         choices=BACKBONES,
-        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5 / d7_abc_v6 / d7_abc_v7 / d7_abc_v8 / d7_abc_v9",
+        help="D2-D5 controls, D6 with optional MDC/RCA/NSSM or plain D7/D8/D9 or d7_abc / d7_abc_v2 / d7_abc_v3 / d7_abc_v4 / d7_abc_v5 / d7_abc_v6 / d7_abc_v7 / d7_abc_v8 / d7_abc_v9 / d7_dwim",
     )
     p.add_argument(
         "--modules",
@@ -60,7 +60,8 @@ def arguments(argv=None, *, datasets=DATASETS):
         "d7_abc_v6 uses raw encoder queries and adaptive fusion in B. "
         "d7_abc_v7 uses V2 A/B with channel-group scale weights in C. "
         "d7_abc_v8 splits D1 conv2 by task for any V2 module selection. "
-        "d7_abc_v9 adds a cup-only residual after shared D1.",
+        "d7_abc_v9 adds a cup-only residual after shared D1. "
+        "d7_dwim replaces V2 ASIM with directional Haar wavelet skips.",
     )
     p.add_argument(
         "--d7-ds",
@@ -127,7 +128,7 @@ def arguments(argv=None, *, datasets=DATASETS):
         elif (
             (a.backbone == "d7_abc_v7" and "c" not in a.modules)
             or (a.backbone == "d7_abc_v6" and "b" not in a.modules)
-            or (a.backbone == "d7_abc_v5" and "a" not in a.modules)
+            or (a.backbone in ("d7_abc_v5", "d7_dwim") and "a" not in a.modules)
         ):
             a.backbone = "d7_abc_v2"
         elif a.backbone == "d7_abc_v4" and a.modules not in ("ab", "abc"):

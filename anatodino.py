@@ -12,6 +12,7 @@ SCREENS = ("d2", "d3", "d4", "d5")
 D7_VARIANTS = (
     "d7_abc", "d7_abc_v2", "d7_abc_v3", "d7_abc_v4",
     "d7_abc_v5", "d7_abc_v6", "d7_abc_v7", "d7_abc_v8", "d7_abc_v9",
+    "d7_dwim",
 )
 PLAIN_DECODERS = ("d7", "d8", "d9", *D7_VARIANTS)
 BACKBONES = (*SCREENS, "d6", *PLAIN_DECODERS)
@@ -172,6 +173,10 @@ class AnatoDINO(nn.Module):
                     from d7_abc import install
 
                     install(self, modules)
+                elif backbone == "d7_dwim":
+                    from d7_dwim import install
+
+                    install(self, modules)
                 elif backbone == "d7_abc_v2":
                     from d7_abc_v2 import install
 
@@ -313,6 +318,8 @@ class AnatoDINO(nn.Module):
                 normals.append(field)
             if hasattr(self, "asim"):
                 skip = self.asim[i](skip)
+            elif hasattr(self, "dwim"):
+                skip = self.dwim[i](skip)
             if hasattr(self, "reassembly"):
                 # D7's existing pointwise projection supplies the coarse values.
                 # In V4 and V6, localization uses the raw encoder feature.

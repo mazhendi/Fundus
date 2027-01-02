@@ -305,7 +305,9 @@ def model_directory(a, settings, out):
         )
         out = out / a.model / "backbones" / a.backbone
         if a.backbone in D7_VARIANTS:
-            if a.backbone == "d7_abc_v9":
+            if a.backbone == "d7_dwim":
+                from d7_dwim import VERSION, adaptation
+            elif a.backbone == "d7_abc_v9":
                 from d7_abc_v9 import VERSION, adaptation
             elif a.backbone == "d7_abc_v8":
                 from d7_abc_v8 import VERSION, adaptation
