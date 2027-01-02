@@ -6,6 +6,32 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### V2 进化式架构搜索（WSL / Linux）
+
+在 `fundus` 环境中使用已有的 Optuna 4.x（建议 4.5 以上，测试版本为 4.9.0）。沿用上一轮的 `runs/plan_b/six4475/optuna_v2/search01/controls.json`。若缓存位于其他目录，预检和正式运行时均指定 `--controls 路径`。脚本核对六库 D0 配置、48 组 D7/V2 的 run.json、history.json、验证样本数及最佳轮次 Dice。IoU 取自已复核的缓存，无需恢复已删除的历史权重。请为新权重、日志和写入临时文件预留约 80 GiB。
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_six_d7_v2 test_abc_search test_abc_nas -v
+python run_abc_nas.py --dry-run
+python -u run_abc_nas.py --parallel auto --max-parallel 4
+```
+
+固定原始 MiT-B2 ImageNet 初始化、3A + 3B + 1C 位置、D7 解码器和四级监督 8/4/2/1。每个候选独立初始化，三层 A 共用拓扑且各有自己的权重，B 同理。搜索仅改变以下结构。
+
+| 模块 | 可演化的操作与连接 |
+| --- | --- |
+| A 跳连 | FFT 径向分带及门控方向，单路、串联或并联空间卷积，相加、拼接或门控，恒等、缩放或无残差 |
+| B 上采样 | 局部注意力、亚像素重排或偏移采样，单路或双路，原始特征或跳连特征在采样前后引导，融合和卷积细化 |
+| C 瓶颈 | 2–4 路局部卷积、条带卷积、空洞卷积、池化或全局注意力，平行、级联、稠密或分通道连接，空间、分组或逐通道权重及残差 |
+
+使用 Optuna 的 NSGA-II，每代 8 个新架构，共 4 代。首代随机采样，后续按非支配排序和拥挤度选父代，交叉概率 0.9，每个基因突变概率 0.13。重复或非法提案在训练前重新采样，提案编号可跳号。每代开始前校验参数量（上限 32M）、四级输出和梯度。首次 dry-run 仅生成首代，后续结构取决于实际得分。
+
+- 32 个候选各自在 G1020、ORIGA、RIM 和 Drishti 上训练完整 50 轮。按四库验证集排名选前 3 个，补跑 REFUGE 与 Chákṣu，合计 134 组。每组固定 split_seed=1337、seed=292、256×256、batch 8、强增强、AMP、AdamW 和原余弦计划。关闭早停和剪枝。选择最佳验证 mean Dice 的同一检查点，用原三视图 TTA 复算四项指标，测试集只参与划分清单核对。
+- 进化的四目标为各库等权的 OC Dice、OC IoU、OD Dice、OD IoU。入围与最终排序使用原搜索的平衡分。相对对应库 V2 ABC，先算视杯两项平均增量 u、视盘两项平均增量 v（百分点），再算 `((u+v)/2 + min(u,v))/2`，同分按架构哈希排序。严格四项第一的库数另报，平局单列。六库验证均参与选择，结果属于探索性比较。历史 48 组只能作为参照，入选架构的组件贡献需另做配套消融。
+- 自动模式用合成输入同步测量 1 到最多 4 个进程的 AMP 前反向总吞吐和显存，在留有显存余量的方案中，选达到实测峰值 95% 的最小并发数。实际训练还受 CPU、缓存和磁盘影响。每进程独立加载数据，缓存预读 workers=0。显存溢出后降低并行度并重试，单进程仍溢出则停止。可手动指定 `--parallel 1` 至 `--parallel 4`。
+- 默认输出到 `runs/plan_b/six4475/nas_v2/search01/`。保留相同代码、依赖、缓存和数据，用原命令续跑。文件锁防止同目录多次启动，已完成的评分经核验后复用，部分训练从 last.pt 恢复。新搜索请更换 `--dest`。不要在运行中移动权重或修改配置。
+- `generation_*.json` 存各代父代池和候选结构，`parallel.json` 记录自动测速，`screen_runs.csv` 和 `screen.csv` 记录四库结果及 Pareto 标记。每个入围架构子目录含 `runs.csv`、`four_metrics.csv`、`vs_best.csv`、`wins.csv`。`finalists.csv` 和 `winner.json` 汇总六库排名和优胜结构。权重、逐组训练日志在 `models/<架构哈希>/<数据集>/`。
+
 ### D7 V2 的 Optuna 自动搜索（WSL / Linux）
 
 在已有 Six4475 数据、六库原始 D0 配置和 D7/V2 共 48 组完整训练目录的环境运行。每个历史目录需要原始 run.json、history.json 和 best.pt。只使用单库训练、验证分区，核对原始划分清单和指纹，测试分区不参与预测或选模。

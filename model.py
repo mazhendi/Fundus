@@ -33,6 +33,12 @@ def model_from_plan(settings):
         modules=settings.get("modules"),
         backbone=settings.get("backbone", "d1"),
     )
+    if "nas_genes" in settings:
+        from nas_cells import install
+
+        if "abc_search" in settings or settings.get("head_weights") != [8, 4, 2, 1]:
+            raise ValueError("NAS requires fixed V2 supervision")
+        install(net, settings["nas_genes"], settings["modules"])
     if "abc_search" in settings:
         from abc_search_space import configure
 
