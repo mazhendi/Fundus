@@ -6,6 +6,20 @@
 
 参考 [WHiMD-Net，KBS，第 4.3 节](https://doi.org/10.1016/j.knosys.2026.117512) 的实验方案。保留 MiT-B2、BCE + Dice 和已裁剪 ROI。新环境先按下方 WSL2 和数据准备步骤安装依赖。已跑过 A0 的环境可直接执行。
 
+### 六库 D7 与 V2 全消融 · 100 轮上限，早停耐心值 30（WSL / Linux）
+
+```bash
+python -m unittest test_d7 test_d7_abc_v2 test_six_d7_v2 test_v2_es100 -v
+python run_v2_es100.py --dry-run
+python -u run_v2_es100.py --max-parallel 4
+```
+
+- 使用原 Six4475 单库划分，每库跑 D7、A、B、C、AB、AC、BC、ABC 共 8 组，完整 ABC 已包括在 48 组内。预检需要 `datasets/Six4475` 和 `runs/plan_b` 下原 MiT-B2 的划分记录及全部 48 组 50 轮 D7/V2 结果。首次预期看到 48 个只读对照和 48 个新任务。仅训练与验证。
+- 与六库原实验共用 MiT-B2 ImageNet 初始化、强增强、AdamW、初始学习率 2e-4、batch 8、256×256、四级监督 8/4/2/1、AMP、缓存、三视图 TTA、seed 292 和 split seed 1337。新任务从头运行，余弦学习率按 100 轮计算，前 50 轮的学习率轨迹也会改变。每轮按验证集 OC 与 OD 的平均 Dice 选模，连续 30 轮未严格提高时停止。平分保留较早轮次，所有指标取自同一个最佳检查点。
+- 用合成输入测量吞吐量和显存余量，自动选择 1 至 4 路并行。遇到 CUDA 显存不足时降低并发重试，单任务仍不足则停止。中断后重跑同一命令即可续训或复核已完成的结果。仅重建报告可用 `--report-only`。复用的是进程调度代码，不执行架构或超参数搜索。
+- 输出根目录为 `runs/plan_b/six4475/d7_v2_es100_p30/`。每组日志与权重目录位于 `models/` 下，建议预留 30 GiB。每次运行在 `reports/<时间戳>/` 下单独汇总。先核验新结果，再用历史最佳权重复算旧验证指标。两组各自选择最佳轮次。
+- `runs.csv` 与 `runs_50.csv` 记录实际轮数、最佳轮、末轮 mean Dice、早停标志、耗时及峰值显存。`ablation.csv`、`comparison.csv`、`marginal.csv` 分别给出新协议的各组结果、相对 D7 的差值和 ABC 去掉单模块前后的差值。`vs50.csv` 包含 48 对逐库结果和 8 对六库等权宏平均，计算新减旧，Dice 与 IoU 用百分点，ASSD 与 HD95 用像素，vCDR MAE 用原始差值。`abc_ranks.csv` 分别在两种协议内按未舍入的 OC/OD Dice 和 IoU 对 ABC 排名，区分独占第一、并列第一和落后。
+
 ### 七库完整模型 · V2 ABC（WSL / Linux）
 
 只训练 `d7_abc_v2`，固定开启 A、B、C，使用下节 E1 配置。入口不接受模型、优化器、学习率或测试集评估开关。不会训练 D7 对照、单模块或其他候选组合。需要已有的 `datasets/Six4475` 和可用的 MiT-B2 ImageNet 权重。GAMMA 准备命令会复核已有数据，缺少时按下节说明下载并转换。建议为权重、日志和临时文件预留 8 GiB 以上。

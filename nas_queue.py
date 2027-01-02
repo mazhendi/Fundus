@@ -172,9 +172,14 @@ class Queue:
         self.args = args
         self.width = None if args.parallel == "auto" else int(args.parallel)
 
-    def run(self, jobs):
+    def run(self, jobs, *, worker=None):
         # Keep result order independent of worker completion order.
-        results = [cached(job) for job in jobs]
+        # A custom worker owns its completion checks, including variable budgets.
+        if worker is None:
+            worker = run_job
+            results = [cached(job) for job in jobs]
+        else:
+            results = [None] * len(jobs)
         todo = [i for i, r in enumerate(results) if r is None]
         if todo and self.width is None:
             self.width = calibrate(
@@ -189,16 +194,14 @@ class Queue:
                 while running or (todo and not retry):
                     while todo and not retry and len(running) < width:
                         i = todo.pop(0)
-                        running[workers.submit(run_job, jobs[i])] = i
+                        running[workers.submit(worker, jobs[i])] = i
                     for task in wait(running, return_when=FIRST_COMPLETED).done:
                         i = running.pop(task)
                         results[i] = task.result()
                         if results[i] is None:
                             retry.append(i)
                         else:
-                            print(
-                                "Verified 50 epochs", jobs[i].plan.directory, flush=True
-                            )
+                            print("Verified", jobs[i].plan.directory, flush=True)
             if retry:
                 if width == 1:
                     raise RuntimeError(
