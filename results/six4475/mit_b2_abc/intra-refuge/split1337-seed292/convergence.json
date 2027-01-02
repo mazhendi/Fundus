@@ -1,0 +1,22 @@
+{
+  "dataset": "refuge",
+  "best_epoch": 43,
+  "best_val_oc_dice": 0.8951470255851746,
+  "best_val_od_dice": 0.9771912693977356,
+  "best_val_mean_dice": 0.9361691474914551,
+  "best_loss": 0.07938718841899009,
+  "final_epoch": 50,
+  "final_val_oc_dice": 0.8939288854598999,
+  "final_val_od_dice": 0.9771360754966736,
+  "final_val_mean_dice": 0.9355324804782867,
+  "elapsed_s": 1077.6,
+  "train_val_loop_s": 1027.3,
+  "mean_epoch_s": 20.55,
+  "peak_mem_mib": 4867.0,
+  "baseline_mem_mib": 1954.0,
+  "peak_mem_delta_mib": 2913.0,
+  "gpu_util_mean_pct": 34.2,
+  "gpu_util_max_pct": 59.0,
+  "gpu_samples": 522,
+  "test_evaluated": false
+}

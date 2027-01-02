@@ -10,3 +10,7 @@ __pycache__/
 .venv/
 .env
 segbone.py
+
+_segdino_vendor/
+weights/
+*.safetensors

@@ -1,0 +1,30 @@
+{
+  "target": 3,
+  "epoch": 92,
+  "size": 384,
+  "seed": 1337,
+  "metrics": {
+    "oc_dice": 0.8562392669237235,
+    "oc_iou": 0.7569575160326483,
+    "oc_hd95": 6.512146936712196,
+    "oc_assd": 3.2051400608736005,
+    "od_dice": 0.9294131417047911,
+    "od_iou": 0.8691175292275585,
+    "od_hd95": 6.361113370622665,
+    "od_assd": 3.187182929897563,
+    "gt_oc_height": 48.85,
+    "gt_od_height": 102.825,
+    "pred_oc_height": 44.55,
+    "pred_od_height": 96.0375,
+    "vcdr_bias": -0.013392212734339614,
+    "empty_od": 0.0,
+    "empty_oc": 0.0,
+    "vcdr_mae": 0.04932042395598233,
+    "outside_fraction": 0.0,
+    "n": 80,
+    "vcdr_valid": 80,
+    "mean_dice": 0.8928262043142573
+  },
+  "eval_size": 256,
+  "sampler": "random"
+}

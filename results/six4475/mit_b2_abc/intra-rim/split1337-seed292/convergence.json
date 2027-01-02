@@ -1,0 +1,22 @@
+{
+  "dataset": "rim",
+  "best_epoch": 47,
+  "best_val_oc_dice": 0.872795045375824,
+  "best_val_od_dice": 0.9668070673942566,
+  "best_val_mean_dice": 0.9198010563850403,
+  "best_loss": 0.2681364846659136,
+  "final_epoch": 50,
+  "final_val_oc_dice": 0.8718973994255066,
+  "final_val_od_dice": 0.9660846590995789,
+  "final_val_mean_dice": 0.9189910292625427,
+  "elapsed_s": 196.3,
+  "train_val_loop_s": 150.0,
+  "mean_epoch_s": 3.0,
+  "peak_mem_mib": 4765.0,
+  "baseline_mem_mib": 1952.0,
+  "peak_mem_delta_mib": 2813.0,
+  "gpu_util_mean_pct": 25.9,
+  "gpu_util_max_pct": 56.0,
+  "gpu_samples": 98,
+  "test_evaluated": false
+}
